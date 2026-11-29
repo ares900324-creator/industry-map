@@ -62,6 +62,7 @@
   function initMap() {
     map = new maplibregl.Map({
       container: "map", style: STYLE[st.theme], center: [121, 23.7], zoom: 6.4, minZoom: 0.8, maxZoom: 15,
+      canvasContextAttributes: { preserveDrawingBuffer: true }, preserveDrawingBuffer: true,
       attributionControl: { compact: true }, localIdeographFontFamily: "'Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif",
       renderWorldCopies: true,
     });
@@ -115,8 +116,10 @@
       paint: { "text-color": css("--gold"), "text-halo-color": surface, "text-halo-width": 2.2 } });
     mapReady = true;
     renderMarkers();
-    if (st.sel) drawLinks(byId[st.sel], false);
+    if (st.sel) drawLinks(byId[st.sel], pendingFocus);
+    pendingFocus = false;
   }
+  let pendingFocus = false;
 
   const fc = (features) => ({ type: "FeatureCollection", features });
   const pt = (lng, lat, props) => ({ type: "Feature", geometry: { type: "Point", coordinates: [lng, lat] }, properties: props });
@@ -277,11 +280,12 @@
     let arr = visible();
     if (st.sort === "chg") arr = [...arr].sort((a, b) => (b.changePct ?? -99) - (a.changePct ?? -99));
     else if (st.sort === "pe") arr = [...arr].sort((a, b) => (a.pe ?? 1e9) - (b.pe ?? 1e9));
+    else if (st.sort === "yield") arr = [...arr].sort((a, b) => (b.div?.yield ?? -1) - (a.div?.yield ?? -1));
     $("#companyList").innerHTML = arr.map((c) => `
       <button class="row ${st.sel === c.id ? "on" : ""}" data-id="${esc(c.id)}">
         <span class="rk">${c.rank}</span>
         <span><span class="nm"><i class="dot" style="background:${M.sectors[c.sector] || "#888"}"></i><span>${esc(c.name)}</span></span>
-          <span class="meta"><span class="num">${esc(c.code)}</span> · ${st.sort === "pe" ? `本益比 ${c.pe ?? "—"}` : esc(c.sub || c.sector)}</span></span>
+          <span class="meta"><span class="num">${esc(c.code)}</span> · ${st.sort === "pe" ? `本益比 ${c.pe ?? "—"}` : st.sort === "yield" ? `殖利率 ${c.div?.yield != null ? c.div.yield + "%" : "—"}${c.div?.freq && c.div.yield ? " · " + c.div.freq : ""}` : esc(c.sub || c.sector)}</span></span>
         <span class="rt"><span class="${cls(c.changePct)} num">${pctTxt(c.changePct)}</span><br><span class="cap num">${fmtCap(c.cap, c.currency)}</span></span>
       </button>`).join("");
   }
@@ -342,11 +346,12 @@
           <span class="${cls(c.changePct)} num">${c.change > 0 ? "+" : ""}${c.change?.toFixed(2) ?? "—"}（${pctTxt(c.changePct)}）</span>
           <span class="cap">市值 <b>${fmtCap(c.cap, c.currency)}</b></span>
         </div>
-        <div class="p-sub"><span>總部：${esc(c.city)}</span>${c.pe ? `<span>本益比 ${c.pe}</span>` : ""}${c.pb ? `<span>股價淨值比 ${c.pb}</span>` : ""}</div>
+        <div class="p-sub"><span>總部：${esc(c.city)}</span>${c.pe ? `<span>本益比 ${c.pe}</span>` : ""}${c.pb ? `<span>股價淨值比 ${c.pb}</span>` : ""}${c.div?.yield ? `<span>殖利率 ${c.div.yield}%</span>` : ""}</div>
+        <div class="p-actions"><button data-share>🔗 分享這家公司</button><button data-card class="ig-card-btn">產生 IG 圖卡</button></div>
       </div>
       <div class="p-desc">${esc(c.desc)}</div>
       <div class="tabs" id="tabs">
-        ${[["links", "上下游"], ["chain", "產業架構"], ["fin", "財報"], ["px", "股價"]].map(([k, n]) => `<button data-tab="${k}" class="${st.tab === k ? "on" : ""}">${n}</button>`).join("")}
+        ${[["links", "上下游"], ["chain", "產業架構"], ["fin", "財報"], ["div", "配息"], ["px", "股價"]].map(([k, n]) => `<button data-tab="${k}" class="${st.tab === k ? "on" : ""}">${n}</button>`).join("")}
         <a class="ext" href="${ext.url}" target="_blank" rel="noopener">完整財報 ↗</a>
       </div>
       <div class="p-body" id="pBody"></div>`;
@@ -360,7 +365,9 @@
     if (st.tab === "links") body.innerHTML = tabLinks(c);
     else if (st.tab === "chain") body.innerHTML = tabChain(c);
     else if (st.tab === "fin") { body.innerHTML = tabFin(c); drawFin(c); }
+    else if (st.tab === "div") { body.innerHTML = tabDiv(c); drawDiv(c); }
     else { body.innerHTML = tabPx(c); drawPx(c); }
+    updateHash();
   }
 
   function tabLinks(c) {
@@ -597,7 +604,8 @@
     document.querySelectorAll("[data-market]").forEach((b) => b.classList.toggle("on", b.dataset.market === mk));
     clearLinks();
     renderSide(); renderMarkers();
-    if (!keepSel) { if (map) goHome(); renderOverview(); }
+    if (st.view === "heat") drawHeat();
+    if (!keepSel) { if (map) goHome(); renderOverview(); updateHash(); }
   }
 
   function select(id) {
@@ -607,17 +615,22 @@
     if (c.market !== st.market) setMarket(c.market, true);
     if (st.sector !== "全部" && c.sector !== st.sector) { st.sector = "全部"; renderSide(); renderMarkers(); }
     st.sel = id;
+    if (st.view === "heat") setView("map");
     renderList(); drawLinks(c); renderPanel();
     if (isMobile()) { setMView("panel"); window.scrollTo({ top: 0, behavior: "smooth" }); }
     const row = document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
     if (row) row.scrollIntoView({ block: "nearest" });
   }
-  function deselect() { st.sel = null; clearLinks(); renderList(); renderOverview(); goHome(); }
+  function deselect() { st.sel = null; clearLinks(); renderList(); renderOverview(); goHome(); updateHash(); }
 
   // ── 事件 ──
   document.addEventListener("click", (e) => {
-    const t = e.target.closest("[data-market],[data-sector],[data-sort],[data-id],[data-tab],[data-ref],[data-lat],[data-theme-set],[data-range],[data-mview],#closeSel");
+    const t = e.target.closest("[data-market],[data-sector],[data-sort],[data-id],[data-tab],[data-ref],[data-lat],[data-theme-set],[data-range],[data-mview],[data-share],[data-card],[data-view],[data-heat-range],#closeSel");
     if (!t) return;
+    if (t.hasAttribute("data-share")) return shareCompany(byId[st.sel]);
+    if (t.hasAttribute("data-card")) return makeCompanyCard(byId[st.sel]);
+    if (t.dataset.view) return setView(t.dataset.view);
+    if (t.dataset.heatRange) { st.heatRange = t.dataset.heatRange; document.querySelectorAll("[data-heat-range]").forEach((b) => b.classList.toggle("on", b === t)); return drawHeat(); }
     if (t.dataset.mview) return setMView(t.dataset.mview);
     if (t.id === "closeSel") return deselect();
     if (t.dataset.themeSet) return applyTheme(t.dataset.themeSet);
@@ -685,6 +698,348 @@
   if (store.get("noticeOk") !== "1") $("#notice").hidden = false;
   $("#noticeOk").onclick = () => { $("#notice").hidden = true; store.set("noticeOk", "1"); };
 
+  // ════════════════ 配息 ════════════════
+  function totalReturn(c, years = 1) {
+    const s_ = pxSlice(c, years);
+    if (!s_ || s_.c.length < 2) return null;
+    const start = s_.d[0], p0 = s_.c[0], p1 = s_.c[s_.c.length - 1];
+    const divs = (c.div?.events || []).filter((e) => e.ex > start && e.ex <= s_.d[s_.d.length - 1]).reduce((a, e) => a + e.amt, 0);
+    return { price: (p1 / p0 - 1) * 100, div: (divs / p0) * 100, total: ((p1 + divs) / p0 - 1) * 100 };
+  }
+  function tabDiv(c) {
+    const v = c.div;
+    const u = cur(c);
+    if (!v || !v.events?.length) return `<div class="empty">這家公司近幾年沒有配發現金股利，或資料來源沒有提供。</div>`;
+    const kpi = (k, val, h) => `<div class="kpi"><div class="k">${k}</div><div class="v">${val}</div><div class="h">${h}</div></div>`;
+    const tr = totalReturn(c, 1);
+    const sign = (x) => (x > 0 ? "+" : "") + x.toFixed(1);
+    const recent = [...v.events].reverse().slice(0, 8);
+    return `
+      <div class="sec-title">現金配息 <small>${v.approx ? "依 SEC 財報季別推估" : c.market === "tw" ? "公開資訊觀測站" : "Nasdaq 配息紀錄"}</small></div>
+      ${v.next ? `<div class="next-div">📅 下次除息 <b>${esc(v.next.ex)}</b>・每股 <b>${v.next.amt}</b> ${u}${v.next.pay ? `・${esc(v.next.pay)} 發放` : ""}</div>` : ""}
+      <div class="kpis">
+        ${kpi("現金殖利率", v.yield != null ? `${v.yield}<small>%</small>` : "—", "近一年配息 ÷ 股價")}
+        ${kpi("預估殖利率", v.fwdYield != null ? `${v.fwdYield}<small>%</small>` : "—", "最近一次配息 × 年配次數")}
+        ${kpi("配息頻率", esc(v.freq) + (v.approx ? "<small>（推估）</small>" : ""), `近一年配 ${v.ttm} ${u}`)}
+        ${kpi("連續配息", v.approx ? "—" : `${v.streak}${v.streakPlus ? "+" : ""}<small>年</small>`, v.approx ? "財報資料不完整，不顯示" : v.streakPlus ? "資料期間內每年都有配" : "以完整年度計算")}
+        ${kpi("配發率", v.payout != null ? `${v.payout}<small>%</small>` : "—", "配息 ÷ 近四季 EPS")}
+        ${kpi("5 年配息成長", v.cagr5 != null ? `${v.cagr5}<small>%／年</small>` : "—", "年複合成長率")}
+      </div>
+      ${v.hasSpecial ? `<div class="chain-note">⚠ 近一年含特別股利（一次性），所以殖利率偏高；預估殖利率已排除。</div>` : ""}
+      <div class="sec-title">每年配息 <small>${u}／股</small></div>
+      <div class="chart-box"><canvas id="cDiv"></canvas></div>
+      ${tr ? `<div class="sec-title">近一年總報酬 <small>股價漲跌＋配息</small></div>
+      <div class="tr-bar">
+        <div><span>股價漲跌</span><b class="${cls(tr.price)}">${sign(tr.price)}%</b></div>
+        <div><span>＋ 配息</span><b class="up">+${tr.div.toFixed(1)}%</b></div>
+        <div class="tot"><span>＝ 總報酬</span><b class="${cls(tr.total)}">${sign(tr.total)}%</b></div>
+      </div>
+      <div class="edu">💡 配息不等於賺錢：股價跌的時候，領到的配息可能還補不回來。評估任何配息型資產（個股、ETF、月配息基金）都要看「總報酬」，也要留意配息是不是來自本金。</div>` : ""}
+      <div class="sec-title">最近配息紀錄</div>
+      <table class="div-table"><thead><tr><th>${v.approx ? "財報季底" : "除息日"}</th><th>每股配息</th><th>發放日</th></tr></thead><tbody>
+        ${recent.map((e) => `<tr><td>${esc(e.ex)}${e.ex > new Date().toISOString().slice(0, 10) ? ' <span class="tag">即將除息</span>' : ""}</td><td class="num">${e.amt}${e.special ? ' <span class="tag">特別股利</span>' : ""}</td><td>${esc(e.pay || "—")}</td></tr>`).join("")}
+      </tbody></table>
+      <div class="src">配息為現金股利，未含股票股利；${c.market === "us" ? "美股配息需扣 30% 預扣稅。" : ""}過去配息不代表未來一定會配。<button class="link-btn" data-disclaimer>免責聲明</button></div>`;
+  }
+  function drawDiv(c) {
+    const v = c.div;
+    if (!v || !v.events?.length || !$("#cDiv")) return;
+    const gold = css("--gold"), blue = css("--blue");
+    // 開頭沒有資料的年份（多半是資料缺漏）不畫
+    const first = v.perYear.findIndex((x) => x > 0);
+    const years = first > 0 ? v.years.slice(first) : v.years, perYear = first > 0 ? v.perYear.slice(first) : v.perYear;
+    charts.push(new Chart($("#cDiv"), {
+      type: "bar",
+      data: { labels: years.map(String), datasets: [{ label: "每年配息", data: perYear, backgroundColor: years.map((_, i) => (i === years.length - 1 ? gold : blue)), borderRadius: 3 }] },
+      options: chartOpts({ yFmt: (x) => x.toFixed(2) }),
+    }));
+  }
+
+  // ════════════════ 分享連結 ════════════════
+  function updateHash() {
+    const h = st.sel ? `#${st.sel}${st.tab && st.tab !== "links" ? "/" + st.tab : ""}` : (st.market === "us" ? "#us" : "");
+    if (location.hash !== h) history.replaceState(null, "", location.pathname + location.search + h);
+  }
+  function readHash() {
+    const h = decodeURIComponent(location.hash.slice(1));
+    if (!h) return null;
+    const [id, tab] = h.split("/");
+    return { id, tab };
+  }
+  async function shareCompany(c) {
+    if (!c) return;
+    const url = `${location.origin}${location.pathname}#${c.id}`;
+    const text = `${c.name}（${c.code}）的全球供應鏈、產業位置與財報｜台美產業地圖`;
+    if (isMobile() && navigator.share) { try { await navigator.share({ title: text, url }); return; } catch (e) { if (e.name === "AbortError") return; } }
+    try { await navigator.clipboard.writeText(url); toast("連結已複製，可以直接貼給朋友"); }
+    catch { prompt("複製這個連結：", url); }
+  }
+
+  // ════════════════ 圖片工具 ════════════════
+  const avatarImg = new Image();
+  avatarImg.src = "brand/avatar.png";
+  const SITE_URL = "ares900324-creator.github.io/industry-map";
+  const FONT = '"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif';
+  async function fontsReady() {
+    try { await Promise.all(["900 40px", "700 30px", "400 24px"].map((f) => document.fonts.load(`${f} "Noto Sans TC"`, "台積電"))); } catch {}
+  }
+  function rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
+  function drawBrand(ctx, x, y, size, color, sub) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2); ctx.closePath();
+    ctx.lineWidth = 4; ctx.strokeStyle = "#d6a228"; ctx.stroke(); ctx.clip();
+    if (avatarImg.complete && avatarImg.naturalWidth) ctx.drawImage(avatarImg, x, y, size, size);
+    ctx.restore();
+    ctx.fillStyle = color; ctx.textBaseline = "alphabetic";
+    ctx.font = `900 ${size * 0.42}px ${FONT}`; ctx.fillText("瑞斯 Ares", x + size + 18, y + size * 0.48);
+    ctx.font = `500 ${size * 0.28}px ${FONT}`; ctx.globalAlpha = 0.75; ctx.fillText(sub, x + size + 18, y + size * 0.9); ctx.globalAlpha = 1;
+  }
+  function fitText(ctx, text, maxW, weight, size) {
+    let s_ = size;
+    do { ctx.font = `${weight} ${s_}px ${FONT}`; s_ -= 2; } while (ctx.measureText(text).width > maxW && s_ > 12);
+  }
+  let cardBlob = null, cardName = "";
+  async function showCard(canvas, name, title) {
+    cardBlob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+    cardName = name;
+    $("#cardImg").src = URL.createObjectURL(cardBlob);
+    $("#cardTitle").textContent = title;
+    const file = new File([cardBlob], name, { type: "image/png" });
+    $("#cardShare").hidden = !(navigator.canShare && navigator.canShare({ files: [file] }));
+    $("#cardModal").hidden = false;
+  }
+  $("#cardSave").onclick = () => {
+    if (!cardBlob) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(cardBlob); a.download = cardName; document.body.appendChild(a); a.click(); a.remove();
+    toast("圖片已下載");
+  };
+  $("#cardShare").onclick = async () => {
+    try { await navigator.share({ files: [new File([cardBlob], cardName, { type: "image/png" })] }); } catch {}
+  };
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-close-card]") || e.target === $("#cardModal")) $("#cardModal").hidden = true;
+  });
+
+  // ════════════════ IG 公司圖卡（1080×1920 限動尺寸） ════════════════
+  async function makeCompanyCard(c) {
+    if (!c) return;
+    toast("正在產生圖卡…");
+    await fontsReady();
+    if (map.isMoving()) await new Promise((r) => map.once("moveend", r));
+    await Promise.race([new Promise((r) => map.once("idle", r)), new Promise((r) => setTimeout(r, 2500))]);
+    const W = 1080, H = 1920, cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d");
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#0e1622"); g.addColorStop(1, "#162234");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    const P = 64, white = "#eef3f9", muted = "#93a2b7", gold = "#f0bf45";
+    drawBrand(ctx, P, 70, 96, white, "@ares_0324 · 台美產業地圖");
+    // 公司名稱
+    ctx.fillStyle = gold; ctx.font = `700 30px ${FONT}`;
+    ctx.fillText(`${c.market === "tw" ? "台股" : "美股"}市值第 ${c.rank} 名 · ${c.sub || c.sector}`, P, 270);
+    ctx.fillStyle = white; fitText(ctx, c.name, W - P * 2 - 200, 900, 104);
+    ctx.fillText(c.name, P, 380);
+    const nameW = ctx.measureText(c.name).width;
+    ctx.fillStyle = muted; ctx.font = `500 44px ${FONT}`; ctx.fillText(c.code, P + nameW + 20, 380);
+    // 股價
+    const up = (c.changePct ?? 0) >= 0, chgCol = up ? "#ff5a5a" : "#3ccf91";
+    ctx.fillStyle = white; ctx.font = `700 64px ${FONT}`; ctx.fillText(fmtPrice(c.price), P, 470);
+    const pw = ctx.measureText(fmtPrice(c.price)).width;
+    ctx.fillStyle = chgCol; ctx.font = `700 38px ${FONT}`; ctx.fillText(pctTxt(c.changePct), P + pw + 22, 468);
+    ctx.fillStyle = muted; ctx.font = `500 34px ${FONT}`; ctx.textAlign = "right";
+    ctx.fillText(`市值 ${fmtCap(c.cap, c.currency)}`, W - P, 468); ctx.textAlign = "left";
+    // 地圖截圖
+    const mx = P, my = 520, mw = W - P * 2, mh = 640;
+    ctx.save(); rr(ctx, mx, my, mw, mh, 28); ctx.clip();
+    ctx.fillStyle = "#0b1119"; ctx.fillRect(mx, my, mw, mh);
+    try {
+      const src = map.getCanvas(), sw = src.width, sh = src.height, want = mw / mh;
+      let cw = sw, ch = sw / want; if (ch > sh) { ch = sh; cw = sh * want; }
+      ctx.drawImage(src, (sw - cw) / 2, (sh - ch) / 2, cw, ch, mx, my, mw, mh);
+    } catch (e) { ctx.fillStyle = muted; ctx.font = `500 30px ${FONT}`; ctx.fillText("（地圖無法截圖）", mx + 40, my + 80); }
+    ctx.restore();
+    ctx.strokeStyle = "rgba(255,255,255,.12)"; ctx.lineWidth = 2; rr(ctx, mx, my, mw, mh, 28); ctx.stroke();
+    // 圖例
+    const legend = [["上游供應商", "#4b9cff"], ["下游客戶", "#ff9a4d"], ["海外據點", "#3ccf91"]];
+    let lx = mx + 4;
+    ctx.font = `500 26px ${FONT}`;
+    for (const [t, col] of legend) { ctx.fillStyle = col; ctx.fillRect(lx, my + mh + 30, 30, 7); ctx.fillStyle = muted; ctx.fillText(t, lx + 40, my + mh + 42); lx += ctx.measureText(t).width + 80; }
+    // KPI
+    const f = c.fin || {}, d = c.div || {};
+    const k = [
+      ["EPS（近四季）", f.epsTTM != null ? `${f.epsTTM}` : "—"], ["毛利率", f.gm?.at(-1) != null ? `${f.gm.at(-1)}%` : "—"], ["營業利益率", f.om?.at(-1) != null ? `${f.om.at(-1)}%` : "—"],
+      ["本益比", c.pe ?? "—"], ["現金殖利率", d.yield != null ? `${d.yield}%` : "—"], ["ROE", f.roe != null ? `${f.roe}%` : "—"],
+    ];
+    const kx = P, ky = 1240, kw = (W - P * 2 - 32) / 3, kh = 150;
+    k.forEach(([t, val], i) => {
+      const x = kx + (i % 3) * (kw + 16), y = ky + Math.floor(i / 3) * (kh + 16);
+      ctx.fillStyle = "rgba(255,255,255,.06)"; rr(ctx, x, y, kw, kh, 20); ctx.fill();
+      ctx.fillStyle = muted; ctx.font = `500 26px ${FONT}`; ctx.fillText(t, x + 24, y + 48);
+      ctx.fillStyle = white; ctx.font = `700 52px ${FONT}`; ctx.fillText(String(val), x + 24, y + 118);
+    });
+    // 主要夥伴
+    const pick = (role) => c.links.filter((l) => l.role === role).slice(0, 5).map((l) => l.name).join("、") || "—";
+    let py = 1625;
+    for (const [t, role, col] of [["主要供應商", "supplier", "#4b9cff"], ["主要客戶", "customer", "#ff9a4d"]]) {
+      ctx.fillStyle = col; ctx.font = `700 30px ${FONT}`; ctx.fillText(t, P, py);
+      ctx.fillStyle = white; fitText(ctx, pick(role), W - P * 2 - 190, 500, 32); ctx.fillText(pick(role), P + 190, py);
+      py += 58;
+    }
+    // 頁尾
+    ctx.fillStyle = "rgba(255,255,255,.1)"; ctx.fillRect(P, 1740, W - P * 2, 2);
+    ctx.fillStyle = muted; ctx.font = `500 26px ${FONT}`;
+    ctx.fillText(`資料日 ${MARKETS[c.market].data.asof} · 僅供資訊參考，不構成投資建議`, P, 1795);
+    ctx.fillStyle = gold; ctx.font = `700 30px ${FONT}`; ctx.fillText(SITE_URL, P, 1850);
+    await showCard(cv, `${c.code}_${c.name}_圖卡.png`, `${c.name} IG 限動圖卡`);
+  }
+
+  // ════════════════ 產業熱力圖 ════════════════
+  st.view = "map"; st.heatRange = "d";
+  const heatCv = $("#heat");
+  let heatRects = [];
+  function setView(v) {
+    st.view = v;
+    document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
+    const heat = v === "heat";
+    heatCv.hidden = !heat; $("#heatCtrl").hidden = !heat;
+    document.querySelector(".map-ctrl").hidden = heat; document.querySelector(".legend").hidden = heat;
+    if (heat) { hideHover(); drawHeat(); }
+  }
+  function periodReturn(c, r_) {
+    if (r_ === "d") return c.changePct;
+    const p = c.px;
+    if (!p || p.c.length < 2) return null;
+    const last = p.c[p.c.length - 1];
+    let base = null;
+    if (r_ === "w") base = p.c[Math.max(0, p.c.length - 6)];
+    else if (r_ === "m") base = p.c[Math.max(0, p.c.length - 22)];
+    else { const y0 = `${p.d[p.d.length - 1].slice(0, 4)}-01-01`; const i = p.d.findIndex((d) => d >= y0); base = i > 0 ? p.c[i - 1] : p.c[0]; }
+    return base ? (last / base - 1) * 100 : null;
+  }
+  const RANGE_NAME = { d: "今日", w: "近一週", m: "近一月", y: "今年以來" };
+  const RANGE_SCALE = { d: 3, w: 6, m: 12, y: 40 };
+  function heatColor(v, scale, dark) {
+    const neutral = dark ? [52, 60, 74] : [196, 202, 212];
+    if (v == null) return `rgb(${neutral.join(",")})`;
+    const t = Math.min(1, Math.abs(v) / scale);
+    const target = v >= 0 ? [214, 48, 49] : [26, 152, 100];
+    const c_ = neutral.map((n, i) => Math.round(n + (target[i] - n) * (0.25 + 0.75 * t)));
+    return Math.abs(v) < 0.05 ? `rgb(${neutral.join(",")})` : `rgb(${c_.join(",")})`;
+  }
+  // squarified treemap
+  function squarify(items, x, y, w, h) {
+    const out = [];
+    const total = items.reduce((a, b) => a + b.value, 0);
+    if (!total || w <= 0 || h <= 0) return out;
+    const scaled = items.map((it) => ({ ...it, area: (it.value / total) * w * h })).sort((a, b) => b.area - a.area);
+    let row = [], rx = x, ry = y, rw = w, rh = h;
+    const worst = (r, side) => { const s_ = r.reduce((a, b) => a + b.area, 0); const mx = Math.max(...r.map((i) => i.area)), mn = Math.min(...r.map((i) => i.area)); return Math.max((side * side * mx) / (s_ * s_), (s_ * s_) / (side * side * mn)); };
+    const layout = (r) => {
+      const s_ = r.reduce((a, b) => a + b.area, 0);
+      if (rw >= rh) { const cw = s_ / rh; let cy = ry; for (const it of r) { const ch = it.area / cw; out.push({ ...it, x: rx, y: cy, w: cw, h: ch }); cy += ch; } rx += cw; rw -= cw; }
+      else { const ch = s_ / rw; let cx = rx; for (const it of r) { const cw = it.area / ch; out.push({ ...it, x: cx, y: ry, w: cw, h: ch }); cx += cw; } ry += ch; rh -= ch; }
+    };
+    for (const it of scaled) {
+      const side = Math.min(rw, rh);
+      if (!row.length || worst([...row, it], side) <= worst(row, side)) row.push(it);
+      else { layout(row); row = [it]; }
+    }
+    if (row.length) layout(row);
+    return out;
+  }
+  function renderHeat(ctx, x0, y0, W, H, opts = {}) {
+    const dark = opts.dark ?? st.theme === "dark";
+    const M = MARKETS[st.market];
+    const cos = visible();
+    const bySec = {};
+    cos.forEach((c) => (bySec[c.sector] = bySec[c.sector] || []).push(c));
+    const secItems = Object.entries(bySec).map(([sec, arr]) => ({ sec, arr, value: arr.reduce((a, c) => a + c.cap, 0) }));
+    const secRects = squarify(secItems, x0, y0, W, H);
+    const scale = RANGE_SCALE[st.heatRange];
+    const rects = [];
+    const pad = opts.pad ?? 2, head = opts.head ?? 22;
+    ctx.fillStyle = dark ? "#0d131c" : "#eef2f6"; ctx.fillRect(x0, y0, W, H);
+    for (const sr of secRects) {
+      ctx.fillStyle = dark ? "#151d29" : "#ffffff";
+      ctx.fillRect(sr.x + pad, sr.y + pad, sr.w - pad * 2, sr.h - pad * 2);
+      const showHead = sr.h > head * 2.2 && sr.w > 60;
+      if (showHead) {
+        ctx.fillStyle = M.sectors[sr.sec] || "#888"; ctx.fillRect(sr.x + pad, sr.y + pad, 4 * (opts.k || 1), head - 4);
+        ctx.fillStyle = dark ? "#e8eef6" : "#16202e"; ctx.font = `700 ${head * 0.58}px ${FONT}`; ctx.textBaseline = "middle";
+        ctx.fillText(sr.sec, sr.x + pad + 10 * (opts.k || 1), sr.y + pad + head / 2 - 2);
+      }
+      const inner = squarify(sr.arr.map((c) => ({ c, value: c.cap })), sr.x + pad, sr.y + pad + (showHead ? head : 0), sr.w - pad * 2, sr.h - pad * 2 - (showHead ? head : 0));
+      for (const t of inner) {
+        const v = periodReturn(t.c, st.heatRange);
+        ctx.fillStyle = heatColor(v, scale, dark);
+        ctx.fillRect(t.x + 1, t.y + 1, Math.max(0, t.w - 2), Math.max(0, t.h - 2));
+        rects.push({ ...t, v });
+        const minSide = Math.min(t.w, t.h);
+        if (t.w > 34 * (opts.k || 1) && t.h > 22 * (opts.k || 1)) {
+          const fs = Math.max(10 * (opts.k || 1), Math.min(minSide / 3.2, 34 * (opts.k || 1)));
+          ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.font = `700 ${fs}px ${FONT}`;
+          let name = t.c.name;
+          while (ctx.measureText(name).width > t.w - 8 && name.length > 1) name = name.slice(0, -1);
+          const two = t.h > fs * 2.6;
+          ctx.fillText(name, t.x + t.w / 2, t.y + t.h / 2 - (two ? fs * 0.45 : 0));
+          if (two) { ctx.font = `500 ${fs * 0.72}px ${FONT}`; ctx.fillText(v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}%`, t.x + t.w / 2, t.y + t.h / 2 + fs * 0.62); }
+          ctx.textAlign = "left";
+        }
+      }
+    }
+    ctx.textBaseline = "alphabetic";
+    return rects;
+  }
+  function drawHeat() {
+    if (st.view !== "heat") return;
+    const wrap = document.querySelector(".map-wrap");
+    const dpr = window.devicePixelRatio || 1, W = wrap.clientWidth, H = wrap.clientHeight;
+    heatCv.width = W * dpr; heatCv.height = H * dpr; heatCv.style.width = W + "px"; heatCv.style.height = H + "px";
+    const ctx = heatCv.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const top = isMobile() ? 92 : 56;
+    ctx.fillStyle = st.theme === "dark" ? "#0d131c" : "#eef2f6"; ctx.fillRect(0, 0, W, H);
+    heatRects = renderHeat(ctx, 8, top, W - 16, H - top - 8, { head: isMobile() ? 18 : 22 });
+  }
+  heatCv.addEventListener("mousemove", (e) => {
+    const r = heatCv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const t = heatRects.find((q) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h);
+    if (!t) return hideHover();
+    heatCv.style.cursor = "pointer";
+    hover.innerHTML = `<b>${esc(t.c.name)}</b> <span class="num" style="color:var(--muted)">${esc(t.c.code)}</span><div>${RANGE_NAME[st.heatRange]} <b class="${cls(t.v)}">${t.v == null ? "—" : (t.v > 0 ? "+" : "") + t.v.toFixed(2) + "%"}</b></div><div style="color:var(--muted)">${esc(t.c.sub || t.c.sector)} · ${fmtCap(t.c.cap, t.c.currency)}</div>`;
+    placeHover({ x, y });
+  });
+  heatCv.addEventListener("mouseleave", hideHover);
+  heatCv.addEventListener("click", (e) => {
+    const r = heatCv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const t = heatRects.find((q) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h);
+    if (t) select(t.c.id);
+  });
+  window.addEventListener("resize", () => drawHeat());
+  $("#heatDownload").onclick = async () => {
+    await fontsReady();
+    const W = 1080, H = 1350, cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#0e1622"; ctx.fillRect(0, 0, W, H);
+    drawBrand(ctx, 56, 44, 84, "#eef3f9", "@ares_0324 · 台美產業地圖");
+    const M = MARKETS[st.market];
+    ctx.fillStyle = "#f0bf45"; ctx.font = `900 50px ${FONT}`; ctx.textAlign = "right";
+    ctx.fillText(`${st.market === "tw" ? "台股前 50" : "美股前 100"}｜${RANGE_NAME[st.heatRange]}`, W - 56, 94);
+    ctx.fillStyle = "#93a2b7"; ctx.font = `500 26px ${FONT}`; ctx.fillText(`資料日 ${M.data.asof}${st.sector !== "全部" ? " · " + st.sector : ""}`, W - 56, 132); ctx.textAlign = "left";
+    renderHeat(ctx, 40, 170, W - 80, H - 290, { dark: true, head: 34, pad: 3, k: 1.6 });
+    // 色階
+    const lx = 56, ly = H - 92;
+    ctx.font = `500 24px ${FONT}`; ctx.fillStyle = "#93a2b7"; ctx.fillText("跌", lx, ly + 20);
+    for (let i = 0; i <= 10; i++) { const v = (i - 5) / 5 * RANGE_SCALE[st.heatRange]; ctx.fillStyle = heatColor(v, RANGE_SCALE[st.heatRange], true); ctx.fillRect(lx + 40 + i * 30, ly, 28, 26); }
+    ctx.fillStyle = "#93a2b7"; ctx.fillText("漲", lx + 40 + 11 * 30 + 8, ly + 20);
+    ctx.fillText("方塊大小＝市值 · 僅供資訊參考，不構成投資建議", lx, ly + 66);
+    ctx.fillStyle = "#f0bf45"; ctx.font = `700 26px ${FONT}`; ctx.textAlign = "right"; ctx.fillText(SITE_URL, W - 56, ly + 20); ctx.textAlign = "left";
+    await showCard(cv, `熱力圖_${st.market === "tw" ? "台股" : "美股"}_${RANGE_NAME[st.heatRange]}_${M.data.asof}.png`, `${RANGE_NAME[st.heatRange]}產業熱力圖`);
+  };
+
   // ── 啟動 ──
   if (!D.tw && !D.us) {
     $("#panel").innerHTML = `<div class="ov"><h2>還沒有資料</h2><p class="lead">請先在專案資料夾執行 <code>python3 scripts/update_data.py</code>。</p></div>`;
@@ -696,5 +1051,12 @@
   st.globe = store.get("globe") !== "0";
   $("#btnProj").textContent = st.globe ? "切換成平面地圖" : "切換成地球儀";
   initMap();
-  setMarket(D.tw ? "tw" : "us");
+  const h0 = readHash();
+  setMarket(h0?.id === "us" || h0?.id?.startsWith("us:") ? "us" : D.tw ? "tw" : "us");
+  if (h0?.id && byId[h0.id]) {
+    if (h0.tab && ["links", "chain", "fin", "div", "px"].includes(h0.tab)) st.tab = h0.tab;
+    pendingFocus = true;
+    select(h0.id);
+  }
+  window.addEventListener("hashchange", () => { const h = readHash(); if (h?.id && byId[h.id] && h.id !== st.sel) { if (h.tab) st.tab = h.tab; select(h.id); } });
 })();
