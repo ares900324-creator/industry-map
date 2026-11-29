@@ -843,80 +843,204 @@
     if (e.target.closest("[data-close-card]") || e.target === $("#cardModal")) $("#cardModal").hidden = true;
   });
 
-  // ════════════════ IG 公司圖卡（1080×1920 限動尺寸） ════════════════
-  async function makeCompanyCard(c) {
+  // ════════════════ IG 公司圖卡（1080×1920 限動尺寸，兩種風格） ════════════════
+  const CARD_THEMES = {
+    ink: { name: "墨金", dark: true, bg0: "#0a0d12", bg1: "#121a25", text: "#f3eee4", muted: "#8d95a3", gold: "#c9a45c", line: "rgba(201,164,92,.38)",
+           soft: "rgba(255,255,255,.045)", up: "#e2705f", down: "#52b88f", sup: "#6fa8ff", cus: "#f0a35e", site: "#5fcf9e" },
+    paper: { name: "米白", dark: false, bg0: "#f6f1e7", bg1: "#ece4d4", text: "#1b2230", muted: "#7b7f87", gold: "#9c7631", line: "rgba(156,118,49,.4)",
+             soft: "rgba(27,34,48,.045)", up: "#c4453a", down: "#2f8a64", sup: "#2c66c4", cus: "#cc6a1f", site: "#2c8f64" },
+  };
+  let cardTheme = "ink", cardCompany = null;
+  const SERIF = '"Noto Serif TC","Songti TC","PMingLiU",serif';
+
+  function grain(ctx, W, H, alpha) {
+    const n = document.createElement("canvas"); n.width = n.height = 160;
+    const nx = n.getContext("2d"), img = nx.createImageData(160, 160);
+    for (let i = 0; i < img.data.length; i += 4) { const v = Math.random() * 255; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255; }
+    nx.putImageData(img, 0, 0);
+    ctx.save(); ctx.globalAlpha = alpha; ctx.globalCompositeOperation = "overlay";
+    ctx.fillStyle = ctx.createPattern(n, "repeat"); ctx.fillRect(0, 0, W, H); ctx.restore();
+  }
+  function spaced(ctx, text, x, y, spacing, align = "left") {
+    const w = [...text].reduce((a, ch) => a + ctx.measureText(ch).width + spacing, -spacing);
+    let cx = align === "right" ? x - w : align === "center" ? x - w / 2 : x;
+    for (const ch of text) { ctx.fillText(ch, cx, y); cx += ctx.measureText(ch).width + spacing; }
+    return w;
+  }
+  function hair(ctx, x1, y, x2, color) { ctx.fillStyle = color; ctx.fillRect(x1, y, x2 - x1, 1.5); }
+
+  // 圖卡專用地圖：另開一個看不見的地圖，固定用地球儀和卡片的配色截圖
+  async function snapshotGlobe(c, T, size) {
+    const el = document.createElement("div");
+    el.style.cssText = `position:fixed;left:-30000px;top:0;width:${size}px;height:${size}px;`;
+    document.body.appendChild(el);
+    const ll = c.links.map((l) => [wrapLng(l.lng, c.lng), l.lat]).concat([[c.lng, c.lat]]);
+    const lngs = ll.map((p) => p[0]), lats = ll.map((p) => p[1]);
+    const w = Math.max(...lngs) - Math.min(...lngs);
+    const center = [(Math.max(...lngs) + Math.min(...lngs)) / 2, Math.max(-25, Math.min(40, (Math.max(...lats) + Math.min(...lats)) / 2))];
+    const zoom = c.links.length < 1 ? 6 : w > 200 ? 1.72 : w > 100 ? 1.95 : w > 40 ? 2.6 : 4.2;
+    const m = new maplibregl.Map({ container: el, style: STYLE.light, center, zoom, interactive: false, attributionControl: false,
+      pixelRatio: 1, fadeDuration: 0, canvasContextAttributes: { preserveDrawingBuffer: true }, preserveDrawingBuffer: true,
+      localIdeographFontFamily: "'Noto Sans TC','PingFang TC',sans-serif" });
+    try {
+      await new Promise((res, rej) => { m.once("style.load", res); m.once("error", rej); setTimeout(res, 6000); });
+      m.setProjection({ type: "globe" });
+      for (const l of m.getStyle().layers) {
+        if (l.type !== "symbol") continue;
+        if (/country/.test(l.id)) { m.setLayoutProperty(l.id, "text-field", ZH_NAME); m.setPaintProperty(l.id, "text-opacity", 0.5); }
+        else m.setLayoutProperty(l.id, "visibility", "none");
+      }
+      const roleCol = { supplier: T.sup, customer: T.cus, site: T.site };
+      const lines = [], pts = [], seen = new Set();
+      for (const l of c.links) {
+        const g = greatCircle([c.lng, c.lat], [wrapLng(l.lng, c.lng), l.lat]);
+        lines.push({ type: "Feature", geometry: { type: "LineString", coordinates: g }, properties: { color: roleCol[l.role] } });
+        const k = `${l.lat.toFixed(1)},${l.lng.toFixed(1)}`;
+        if (!seen.has(k)) { seen.add(k); pts.push(pt(g[g.length - 1][0], l.lat, { color: roleCol[l.role] })); }
+      }
+      m.addSource("l", { type: "geojson", data: fc(lines) });
+      m.addSource("p", { type: "geojson", data: fc(pts) });
+      m.addSource("s", { type: "geojson", data: fc([pt(c.lng, c.lat, {})]) });
+      m.addLayer({ id: "lg", type: "line", source: "l", layout: { "line-cap": "round" }, paint: { "line-color": ["get", "color"], "line-width": 7, "line-opacity": 0.14 } });
+      m.addLayer({ id: "ll", type: "line", source: "l", layout: { "line-cap": "round" }, paint: { "line-color": ["get", "color"], "line-width": 2.4, "line-opacity": 0.95 } });
+      m.addLayer({ id: "pp", type: "circle", source: "p", paint: { "circle-radius": 5.5, "circle-color": ["get", "color"], "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 } });
+      m.addLayer({ id: "sr", type: "circle", source: "s", paint: { "circle-radius": 22, "circle-color": "rgba(0,0,0,0)", "circle-stroke-color": T.gold, "circle-stroke-width": 2, "circle-stroke-opacity": 0.7 } });
+      m.addLayer({ id: "sd", type: "circle", source: "s", paint: { "circle-radius": 10, "circle-color": T.gold, "circle-stroke-color": "#ffffff", "circle-stroke-width": 3 } });
+      await Promise.race([new Promise((r) => m.once("idle", r)), new Promise((r) => setTimeout(r, 7000))]);
+      const out = document.createElement("canvas"); out.width = out.height = size;
+      out.getContext("2d").drawImage(m.getCanvas(), 0, 0, size, size);
+      return out;
+    } catch (e) { return null; }
+    finally { m.remove(); el.remove(); }
+  }
+
+  async function makeCompanyCard(c, themeKey) {
     if (!c) return;
-    track(`ig-card-${c.id.replace(":", "-")}`, `IG 圖卡：${c.name}`, true);
+    if (!themeKey) track(`ig-card-${c.id.replace(":", "-")}`, `IG 圖卡：${c.name}`, true);
+    cardCompany = c; cardTheme = themeKey || cardTheme;
+    const T = CARD_THEMES[cardTheme];
     toast("正在產生圖卡…");
     await fontsReady();
-    if (map.isMoving()) await new Promise((r) => map.once("moveend", r));
-    await Promise.race([new Promise((r) => map.once("idle", r)), new Promise((r) => setTimeout(r, 2500))]);
-    const W = 1080, H = 1920, cv = document.createElement("canvas");
-    cv.width = W; cv.height = H;
+    try { await Promise.all(["900 120px", "700 60px"].map((f) => document.fonts.load(`${f} "Noto Serif TC"`, c.name + "台股美股市值第名關鍵數據上游下游0123456789"))); } catch {}
+    const W = 1080, H = 1920, P = 84;
+    const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
     const ctx = cv.getContext("2d");
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, "#0e1622"); g.addColorStop(1, "#162234");
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    const P = 64, white = "#eef3f9", muted = "#93a2b7", gold = "#f0bf45";
-    drawBrand(ctx, P, 70, 96, white, "@ares_0324 · 台美產業地圖");
-    // 公司名稱
-    ctx.fillStyle = gold; ctx.font = `700 30px ${FONT}`;
-    ctx.fillText(`${c.market === "tw" ? "台股" : "美股"}市值第 ${c.rank} 名 · ${c.sub || c.sector}`, P, 270);
-    ctx.fillStyle = white; fitText(ctx, c.name, W - P * 2 - 200, 900, 104);
-    ctx.fillText(c.name, P, 380);
-    const nameW = ctx.measureText(c.name).width;
-    ctx.fillStyle = muted; ctx.font = `500 44px ${FONT}`; ctx.fillText(c.code, P + nameW + 20, 380);
-    // 股價
-    const up = (c.changePct ?? 0) >= 0, chgCol = up ? "#ff5a5a" : "#3ccf91";
-    ctx.fillStyle = white; ctx.font = `700 64px ${FONT}`; ctx.fillText(fmtPrice(c.price), P, 470);
-    const pw = ctx.measureText(fmtPrice(c.price)).width;
-    ctx.fillStyle = chgCol; ctx.font = `700 38px ${FONT}`; ctx.fillText(pctTxt(c.changePct), P + pw + 22, 468);
-    ctx.fillStyle = muted; ctx.font = `500 34px ${FONT}`; ctx.textAlign = "right";
-    ctx.fillText(`市值 ${fmtCap(c.cap, c.currency)}`, W - P, 468); ctx.textAlign = "left";
-    // 地圖截圖
-    const mx = P, my = 520, mw = W - P * 2, mh = 640;
-    ctx.save(); rr(ctx, mx, my, mw, mh, 28); ctx.clip();
-    ctx.fillStyle = "#0b1119"; ctx.fillRect(mx, my, mw, mh);
-    try {
-      const src = map.getCanvas(), sw = src.width, sh = src.height, want = mw / mh;
-      let cw = sw, ch = sw / want; if (ch > sh) { ch = sh; cw = sh * want; }
-      ctx.drawImage(src, (sw - cw) / 2, (sh - ch) / 2, cw, ch, mx, my, mw, mh);
-    } catch (e) { ctx.fillStyle = muted; ctx.font = `500 30px ${FONT}`; ctx.fillText("（地圖無法截圖）", mx + 40, my + 80); }
+    // 底色：柔和漸層＋光暈＋顆粒
+    const bg = ctx.createLinearGradient(0, 0, W * 0.3, H);
+    bg.addColorStop(0, T.bg1); bg.addColorStop(1, T.bg0);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    const glow = ctx.createRadialGradient(W * 0.85, 260, 20, W * 0.85, 260, 700);
+    glow.addColorStop(0, T.dark ? "rgba(201,164,92,.16)" : "rgba(156,118,49,.12)"); glow.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+
+    // ── 頁首：品牌 ──
+    const av = 76, ay = 92;
+    ctx.save(); ctx.beginPath(); ctx.arc(P + av / 2, ay + av / 2, av / 2, 0, Math.PI * 2); ctx.clip();
+    if (avatarImg.complete && avatarImg.naturalWidth) ctx.drawImage(avatarImg, P, ay, av, av);
     ctx.restore();
-    ctx.strokeStyle = "rgba(255,255,255,.12)"; ctx.lineWidth = 2; rr(ctx, mx, my, mw, mh, 28); ctx.stroke();
-    // 圖例
-    const legend = [["上游供應商", "#4b9cff"], ["下游客戶", "#ff9a4d"], ["海外據點", "#3ccf91"]];
-    let lx = mx + 4;
-    ctx.font = `500 26px ${FONT}`;
-    for (const [t, col] of legend) { ctx.fillStyle = col; ctx.fillRect(lx, my + mh + 30, 30, 7); ctx.fillStyle = muted; ctx.fillText(t, lx + 40, my + mh + 42); lx += ctx.measureText(t).width + 80; }
-    // KPI
-    const f = c.fin || {}, d = c.div || {};
-    const k = [
-      ["EPS（近四季）", f.epsTTM != null ? `${f.epsTTM}` : "—"], ["毛利率", f.gm?.at(-1) != null ? `${f.gm.at(-1)}%` : "—"], ["營業利益率", f.om?.at(-1) != null ? `${f.om.at(-1)}%` : "—"],
-      ["本益比", c.pe ?? "—"], ["現金殖利率", d.yield != null ? `${d.yield}%` : "—"], ["ROE", f.roe != null ? `${f.roe}%` : "—"],
-    ];
-    const kx = P, ky = 1240, kw = (W - P * 2 - 32) / 3, kh = 150;
-    k.forEach(([t, val], i) => {
-      const x = kx + (i % 3) * (kw + 16), y = ky + Math.floor(i / 3) * (kh + 16);
-      ctx.fillStyle = "rgba(255,255,255,.06)"; rr(ctx, x, y, kw, kh, 20); ctx.fill();
-      ctx.fillStyle = muted; ctx.font = `500 26px ${FONT}`; ctx.fillText(t, x + 24, y + 48);
-      ctx.fillStyle = white; ctx.font = `700 52px ${FONT}`; ctx.fillText(String(val), x + 24, y + 118);
-    });
-    // 主要夥伴
-    const pick = (role) => c.links.filter((l) => l.role === role).slice(0, 5).map((l) => l.name).join("、") || "—";
-    let py = 1625;
-    for (const [t, role, col] of [["主要供應商", "supplier", "#4b9cff"], ["主要客戶", "customer", "#ff9a4d"]]) {
-      ctx.fillStyle = col; ctx.font = `700 30px ${FONT}`; ctx.fillText(t, P, py);
-      ctx.fillStyle = white; fitText(ctx, pick(role), W - P * 2 - 190, 500, 32); ctx.fillText(pick(role), P + 190, py);
-      py += 58;
+    ctx.strokeStyle = T.gold; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(P + av / 2, ay + av / 2, av / 2 + 5, 0, Math.PI * 2); ctx.stroke();
+    ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
+    ctx.fillStyle = T.text; ctx.font = `700 34px ${SERIF}`; ctx.fillText("瑞斯 Ares", P + av + 26, ay + 36);
+    ctx.fillStyle = T.muted; ctx.font = `500 23px ${FONT}`; ctx.fillText("@ares_0324", P + av + 26, ay + 70);
+    ctx.fillStyle = T.gold; ctx.font = `600 20px ${FONT}`; spaced(ctx, "INDUSTRY  MAP", W - P, ay + 34, 5, "right");
+    ctx.fillStyle = T.muted; ctx.font = `500 22px ${FONT}`; spaced(ctx, MARKETS[c.market].data.asof.replace(/-/g, "."), W - P, ay + 70, 3, "right");
+    hair(ctx, P, 214, W - P, T.line);
+
+    // ── 主標：公司 ──
+    ctx.fillStyle = T.gold; ctx.font = `600 27px ${FONT}`;
+    spaced(ctx, `${c.market === "tw" ? "台股" : "美股"}市值第 ${c.rank} 名　｜　${c.sub || c.sector}`, P, 300, 3);
+    ctx.fillStyle = T.text; fitText(ctx, c.name, W - P * 2, 900, 150); ctx.font = ctx.font.replace(FONT, SERIF);
+    let ns = 150; ctx.font = `900 ${ns}px ${SERIF}`; while (ctx.measureText(c.name).width > W - P * 2 && ns > 60) { ns -= 4; ctx.font = `900 ${ns}px ${SERIF}`; }
+    ctx.fillText(c.name, P - 4, 300 + 26 + ns * 0.92);
+    const nameBase = 300 + 26 + ns * 0.92;
+    ctx.fillStyle = T.muted; ctx.font = `500 27px ${FONT}`;
+    const fullName = (c.full || "").replace(/股份有限公司|Common Stock|Inc\.|Corporation|Class A/g, "").trim();
+    let sub = `${c.code}${fullName && fullName !== c.name ? "　·　" + fullName : ""}`;
+    while (ctx.measureText(sub).width > W - P * 2 && sub.length > 6) sub = sub.slice(0, -2) + "…";
+    ctx.fillText(sub, P, nameBase + 56);
+
+    // ── 股價列 ──
+    const py = nameBase + 160;
+    ctx.fillStyle = T.text; ctx.font = `700 92px ${SERIF}`; const ptxt = fmtPrice(c.price); ctx.fillText(ptxt, P - 2, py);
+    const pw = ctx.measureText(ptxt).width;
+    const chgCol = (c.changePct ?? 0) >= 0 ? T.up : T.down;
+    const chg = `${(c.changePct ?? 0) >= 0 ? "▲" : "▼"} ${Math.abs(c.changePct ?? 0).toFixed(2)}%`;
+    ctx.font = `700 30px ${FONT}`; const cw = ctx.measureText(chg).width + 36;
+    ctx.fillStyle = chgCol + "22"; rr(ctx, P + pw + 26, py - 52, cw, 54, 27); ctx.fill();
+    ctx.fillStyle = chgCol; ctx.fillText(chg, P + pw + 44, py - 15);
+    ctx.textAlign = "right"; ctx.fillStyle = T.muted; ctx.font = `500 22px ${FONT}`; spaced(ctx, "市值", W - P, py - 54, 4, "right");
+    ctx.fillStyle = T.gold; ctx.font = `700 46px ${SERIF}`; ctx.fillText(fmtCap(c.cap, c.currency).replace(" ", ""), W - P, py); ctx.textAlign = "left";
+
+    // ── 地球儀 ──
+    const gy = py + 36, gsize = 620;
+    const globe = await snapshotGlobe(c, T, gsize);
+    if (globe) {
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, gy, W, gsize); ctx.clip();
+      ctx.drawImage(globe, (W - gsize) / 2, gy, gsize, gsize);
+      // 邊緣漸隱，讓地球融入底色
+      const fadeT = ctx.createLinearGradient(0, gy, 0, gy + 90); fadeT.addColorStop(0, T.bg1); fadeT.addColorStop(1, "rgba(0,0,0,0)");
+      const midBg = T.dark ? "rgba(14,20,29,0)" : "rgba(240,233,220,0)";
+      ctx.globalCompositeOperation = "source-over";
+      const rad = ctx.createRadialGradient(W / 2, gy + gsize / 2, gsize * 0.5, W / 2, gy + gsize / 2, gsize * 0.72);
+      rad.addColorStop(0, "rgba(0,0,0,0)"); rad.addColorStop(1, midBg);
+      ctx.fillStyle = rad; ctx.fillRect(0, gy, W, gsize);
+      ctx.restore();
     }
-    // 頁尾
-    ctx.fillStyle = "rgba(255,255,255,.1)"; ctx.fillRect(P, 1740, W - P * 2, 2);
-    ctx.fillStyle = muted; ctx.font = `500 26px ${FONT}`;
-    ctx.fillText(`資料日 ${MARKETS[c.market].data.asof} · 僅供資訊參考，不構成投資建議`, P, 1795);
-    ctx.fillStyle = gold; ctx.font = `700 30px ${FONT}`; ctx.fillText(SITE_URL, P, 1850);
-    await showCard(cv, `${c.code}_${c.name}_圖卡.png`, `${c.name} IG 限動圖卡`);
+    // 圖例
+    const legend = [["上游供應商", T.sup], ["下游客戶", T.cus], ["海外據點", T.site]];
+    ctx.font = `500 22px ${FONT}`;
+    let lx = P; const ly = gy + gsize + 22;
+    for (const [t, col] of legend) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(lx + 7, ly - 7, 7, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = T.muted; ctx.fillText(t, lx + 22, ly); lx += ctx.measureText(t).width + 56; }
+    ctx.textAlign = "right"; ctx.fillStyle = T.muted; ctx.fillText(`全球供應鏈 ${c.links.length} 條連線`, W - P, ly); ctx.textAlign = "left";
+
+    // ── 關鍵數據 ──
+    let ky = ly + 62;
+    ctx.fillStyle = T.gold; ctx.font = `600 22px ${FONT}`; spaced(ctx, "KEY  METRICS　關鍵數據", P, ky, 4);
+    hair(ctx, P, ky + 22, W - P, T.line);
+    const f = c.fin || {}, d = c.div || {};
+    const pc = (x) => (x != null ? `${x}%` : "—");
+    const k = [["EPS 近四季", f.epsTTM != null ? String(f.epsTTM) : "—"], ["毛利率", pc(f.gm?.at(-1))], ["營業利益率", pc(f.om?.at(-1))],
+               ["本益比", c.pe != null ? String(c.pe) : "—"], ["現金殖利率", pc(d.yield)], ["ROE", pc(f.roe)]];
+    const colW = (W - P * 2) / 3, rowH = 116;
+    k.forEach(([t, v], i) => {
+      const x = P + (i % 3) * colW, y = ky + 48 + Math.floor(i / 3) * rowH;
+      if (i % 3) { ctx.fillStyle = T.line; ctx.fillRect(x, y + 6, 1.5, rowH - 34); }
+      const ix = x + (i % 3 ? 30 : 0);
+      ctx.fillStyle = T.muted; ctx.font = `500 23px ${FONT}`; ctx.fillText(t, ix, y + 32);
+      ctx.fillStyle = T.text; ctx.font = `700 54px ${SERIF}`; ctx.fillText(v, ix, y + 94);
+    });
+    hair(ctx, P, ky + 48 + rowH * 2 - 6, W - P, T.line);
+
+    // ── 主要往來 ──
+    let sy = ky + 48 + rowH * 2 + 52;
+    const names = (role, n) => c.links.filter((l) => l.role === role).slice(0, n).map((l) => l.name);
+    for (const [label, role, col] of [["上游", "supplier", T.sup], ["下游", "customer", T.cus]]) {
+      const arr = names(role, 6);
+      ctx.fillStyle = col; ctx.font = `700 25px ${FONT}`; ctx.fillText(label, P, sy);
+      ctx.fillStyle = T.text; ctx.font = `500 26px ${FONT}`;
+      let txt = arr.join("　·　") || "—";
+      while (ctx.measureText(txt).width > W - P * 2 - 84 && txt.includes("·")) txt = txt.slice(0, txt.lastIndexOf("　·　"));
+      ctx.fillText(txt, P + 84, sy);
+      sy += 50;
+    }
+
+    // ── 頁尾 ──
+    const fy = H - 120;
+    hair(ctx, P, fy, W - P, T.line);
+    ctx.fillStyle = T.gold; ctx.font = `600 25px ${FONT}`; ctx.fillText(SITE_URL, P, fy + 52);
+    ctx.textAlign = "right"; ctx.fillStyle = T.muted; ctx.font = `500 20px ${FONT}`;
+    ctx.fillText("僅供資訊參考，不構成投資建議", W - P, fy + 52); ctx.textAlign = "left";
+
+    grain(ctx, W, H, T.dark ? 0.06 : 0.05);
+    document.querySelectorAll("[data-card-theme]").forEach((b) => b.classList.toggle("on", b.dataset.cardTheme === cardTheme));
+    $("#cardThemes").hidden = false;
+    await showCard(cv, `${c.code}_${c.name}_${T.name}.png`, `${c.name} IG 限動圖卡`);
   }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-card-theme]");
+    if (b && cardCompany && b.dataset.cardTheme !== cardTheme) makeCompanyCard(cardCompany, b.dataset.cardTheme);
+  });
 
   // ════════════════ 產業熱力圖 ════════════════
   st.view = "map"; st.heatRange = "d";
@@ -1044,6 +1168,7 @@
   window.addEventListener("resize", () => drawHeat());
   $("#heatDownload").onclick = async () => {
     track(`heatmap-download-${st.market}-${st.heatRange}`, "下載熱力圖", true);
+    $("#cardThemes").hidden = true;
     await fontsReady();
     const W = 1080, H = 1350, cv = document.createElement("canvas"); cv.width = W; cv.height = H;
     const ctx = cv.getContext("2d");

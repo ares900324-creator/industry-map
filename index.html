@@ -11,9 +11,9 @@
 <link rel="apple-touch-icon" href="brand/avatar.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700;900&family=Noto+Serif+TC:wght@700;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.css">
-<link rel="stylesheet" href="styles.css?v=20261129233725">
+<link rel="stylesheet" href="styles.css?v=20261129234453">
 </head>
 <body>
 <div class="app">
@@ -104,6 +104,11 @@
     <div class="modal-box card-box">
       <button class="close-btn" data-close-card title="關閉">✕</button>
       <h3 id="cardTitle">IG 圖卡</h3>
+      <div class="card-themes" id="cardThemes" hidden>
+        <span>風格</span>
+        <button data-card-theme="ink" class="on">墨金</button>
+        <button data-card-theme="paper">米白</button>
+      </div>
       <img id="cardImg" alt="圖卡預覽">
       <div class="card-actions">
         <button class="notice-ok" id="cardSave">下載圖片</button>
@@ -134,7 +139,7 @@
 <script src="data/chains.js"></script>
 <script src="data/tw.js"></script>
 <script src="data/us.js"></script>
-<script src="app.js?v=20261129233725"></script>
+<script src="app.js?v=20261129234453"></script>
 <!-- 瀏覽人數統計：GoatCounter（不使用 cookie，不蒐集個資） -->
 <script data-goatcounter="https://aresmap.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 </body>
