@@ -549,6 +549,26 @@
     }));
   }
 
+  // ── 瀏覽統計（GoatCounter；本機測試時它會自動略過） ──
+  function track(path, title, event = false) {
+    try {
+      if (window.goatcounter && window.goatcounter.count) window.goatcounter.count({ path, title, event });
+      else setTimeout(() => window.goatcounter?.count?.({ path, title, event }), 1500);
+    } catch {}
+  }
+
+  // 公開的累計瀏覽次數（GoatCounter 後台要開啟「允許在網站顯示瀏覽次數」才讀得到，讀不到就不顯示）
+  async function showViews() {
+    if (!/github\.io$/.test(location.hostname)) return;
+    try {
+      const r = await fetch(`https://aresmap.goatcounter.com/counter/${encodeURIComponent(location.pathname)}.json`);
+      if (!r.ok) return;
+      const j = await r.json();
+      if (j && j.count) { const el = $("#views"); el.textContent = `👀 累計瀏覽 ${j.count} 次`; el.hidden = false; }
+    } catch {}
+  }
+  setTimeout(showViews, 1200);
+
   // ── 手機版分頁 ──
   function setMView(v) {
     document.body.classList.toggle("m-list", v === "list");
@@ -615,6 +635,7 @@
     if (c.market !== st.market) setMarket(c.market, true);
     if (st.sector !== "全部" && c.sector !== st.sector) { st.sector = "全部"; renderSide(); renderMarkers(); }
     st.sel = id;
+    track(`/company/${id.replace(":", "-")}`, `${c.name}（${c.code}）`);
     if (st.view === "heat") setView("map");
     renderList(); drawLinks(c); renderPanel();
     if (isMobile()) { setMView("panel"); window.scrollTo({ top: 0, behavior: "smooth" }); }
@@ -768,6 +789,7 @@
   }
   async function shareCompany(c) {
     if (!c) return;
+    track(`share-${c.id.replace(":", "-")}`, `分享連結：${c.name}`, true);
     const url = `${location.origin}${location.pathname}#${c.id}`;
     const text = `${c.name}（${c.code}）的全球供應鏈、產業位置與財報｜台美產業地圖`;
     if (isMobile() && navigator.share) { try { await navigator.share({ title: text, url }); return; } catch (e) { if (e.name === "AbortError") return; } }
@@ -824,6 +846,7 @@
   // ════════════════ IG 公司圖卡（1080×1920 限動尺寸） ════════════════
   async function makeCompanyCard(c) {
     if (!c) return;
+    track(`ig-card-${c.id.replace(":", "-")}`, `IG 圖卡：${c.name}`, true);
     toast("正在產生圖卡…");
     await fontsReady();
     if (map.isMoving()) await new Promise((r) => map.once("moveend", r));
@@ -1020,6 +1043,7 @@
   });
   window.addEventListener("resize", () => drawHeat());
   $("#heatDownload").onclick = async () => {
+    track(`heatmap-download-${st.market}-${st.heatRange}`, "下載熱力圖", true);
     await fontsReady();
     const W = 1080, H = 1350, cv = document.createElement("canvas"); cv.width = W; cv.height = H;
     const ctx = cv.getContext("2d");

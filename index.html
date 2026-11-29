@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.css">
-<link rel="stylesheet" href="styles.css?v=20261129232834">
+<link rel="stylesheet" href="styles.css?v=20261129233725">
 </head>
 <body>
 <div class="app">
@@ -22,7 +22,7 @@
       <a href="https://www.instagram.com/ares_0324/" target="_blank" rel="noopener" title="瑞斯 Ares 的 Instagram"><img class="avatar" src="brand/avatar.png" alt="瑞斯 Ares"></a>
       <div class="brand-text">
         <div class="brand-name">瑞斯 Ares</div>
-        <h1>台美產業地圖 <span class="sub">TW50 × US100</span></h1>
+        <h1>台美產業地圖 <span class="sub">TW50 × US100</span><span class="views" id="views" hidden></span></h1>
       </div>
     </div>
     <div class="market-switch" role="tablist">
@@ -123,6 +123,7 @@
         <li>投資有風險，過去表現不代表未來結果。任何投資決策請自行判斷並承擔風險，必要時請諮詢合格的專業人士。</li>
         <li>本網站與文中提及的公司沒有任何合作或代言關係；公司名稱與商標屬各公司所有。</li>
       </ol>
+      <p class="privacy">本站使用 GoatCounter 統計瀏覽次數與熱門頁面，不使用 cookie，也不蒐集可識別個人的資料。</p>
       <button class="notice-ok" data-close-modal>我了解了</button>
     </div>
   </div>
@@ -133,6 +134,8 @@
 <script src="data/chains.js"></script>
 <script src="data/tw.js"></script>
 <script src="data/us.js"></script>
-<script src="app.js?v=20261129232834"></script>
+<script src="app.js?v=20261129233725"></script>
+<!-- 瀏覽人數統計：GoatCounter（不使用 cookie，不蒐集個資） -->
+<script data-goatcounter="https://aresmap.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 </body>
 </html>
