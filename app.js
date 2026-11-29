@@ -314,7 +314,7 @@
       </div>
       <div class="sec-title">市值前 10</div>
       <div class="chart-box" style="height:260px"><canvas id="ovChart"></canvas></div>
-      <div class="credit"><img src="brand/avatar.png" alt=""><div>由 <b>瑞斯 Ares</b> 整理製作<br>資料更新於 ${esc(lastUpdated() || "—")} · 僅供參考，不構成投資建議</div></div>
+      <div class="credit"><img src="brand/avatar.png" alt=""><div>由 <b>瑞斯 Ares</b> 整理製作 · <a href="https://www.instagram.com/ares_0324/" target="_blank" rel="noopener">IG @ares_0324</a><br>資料更新於 ${esc(lastUpdated() || "—")} · 僅供參考，不構成投資建議</div></div>
       <div class="tip">小提示：選了公司之後，連線上的點如果是資料集裡的公司（例如台積電的客戶 NVIDIA），點一下就能直接跳過去，台股和美股可以互相切換。地圖可以拖曳旋轉地球。</div>
     </div>`;
     const t10 = cos.slice(0, 10);
