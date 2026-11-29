@@ -1,7 +1,7 @@
 /* 台美產業地圖：桌機版（MapLibre 地球儀 + 中文地名） */
 (() => {
-  const D = window.MAP_DATA || {};
-  const CHAINS = D.chains || {};
+  let D = window.MAP_DATA || {};
+  let CHAINS = D.chains || {};
   const MARKETS = {
     tw: { data: D.tw, home: [[119.6, 21.85], [122.3, 25.35]], homeLabel: "台灣全景", globalCenter: [150, 25],
           sectors: { "半導體": "#2f6fe4", "AI·電子": "#7c4dff", "金融": "#12a39a", "電信": "#e24d8a", "傳產·民生": "#a0703c" } },
@@ -12,12 +12,18 @@
 
   const byId = {};
   const nameIndex = {};
-  for (const mk of ["tw", "us"]) {
-    for (const c of (MARKETS[mk].data?.companies || [])) {
-      c.market = mk; byId[c.id] = c;
-      nameIndex[c.name] = c;
+  function indexData() {
+    for (const k in byId) delete byId[k];
+    for (const k in nameIndex) delete nameIndex[k];
+    for (const mk of ["tw", "us"]) {
+      for (const c of (MARKETS[mk].data?.companies || [])) {
+        c.market = mk; byId[c.id] = c;
+        nameIndex[c.name] = c;
+      }
     }
   }
+  indexData();
+  const isMobile = () => matchMedia("(max-width: 900px)").matches;
 
   const st = { market: "tw", sector: "全部", sort: "rank", sel: null, tab: "links", metric: "om", theme: "light", globe: true, pxRange: 2 };
   const $ = (s) => document.querySelector(s);
@@ -66,7 +72,12 @@
     map.on("click", "cos-circle", (e) => select(e.features[0].properties.id));
     map.on("mousemove", "lp-circle", (e) => { map.getCanvas().style.cursor = "pointer"; showLinkHover(e.features[0].properties, e.point); });
     map.on("mouseleave", "lp-circle", () => { map.getCanvas().style.cursor = ""; hideHover(); });
-    map.on("click", "lp-circle", (e) => { const p = e.features[0].properties; if (p.ref && byId[p.ref]) select(p.ref); });
+    map.on("click", "lp-circle", (e) => {
+      const p = e.features[0].properties;
+      if (p.ref && byId[p.ref]) return select(p.ref);
+      showLinkHover(p, e.point); clearTimeout(hoverTimer); hoverTimer = setTimeout(hideHover, 2600);
+    });
+    map.on("click", (e) => { if (!map.queryRenderedFeatures(e.point, { layers: ["cos-circle", "lp-circle"] }).length) hideHover(); });
     window.addEventListener("resize", () => map.resize());
     animate();
   }
@@ -188,7 +199,7 @@
     if (w > 100 || h > 60) {
       // 範圍太大：轉成地球儀，以選中公司和夥伴的中心為視角
       const midLng = (Math.max(...lngs) + Math.min(...lngs)) / 2, midLat = Math.max(-30, Math.min(45, (Math.max(...lats) + Math.min(...lats)) / 2));
-      const z = st.globe ? (w > 200 ? 1.8 : 2.2) : (w > 200 ? 0.9 : 1.4);
+      const z = (st.globe ? (w > 200 ? 1.8 : 2.2) : (w > 200 ? 0.9 : 1.4)) - (isMobile() ? 0.7 : 0);
       map.flyTo({ center: [midLng, midLat], zoom: z, duration: 1200, essential: true });
     } else {
       map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], { padding: { top: 90, bottom: 70, left: 70, right: 150 }, maxZoom: 9, duration: 1000 });
@@ -214,6 +225,7 @@
   }
 
   const hover = $("#hoverCard");
+  let hoverTimer = null;
   function showHover(c, p) {
     hover.innerHTML = `<b>${esc(c.name)}</b> <span class="num" style="color:var(--muted)">${esc(c.code)}</span>
       <div style="margin-top:4px">市值第 ${c.rank} 名 · <b style="color:var(--gold)">${fmtCap(c.cap, c.currency)}</b></div>
@@ -250,7 +262,8 @@
     $("#sideTitle").textContent = data?.title || "";
     const tot = companies().reduce((s, c) => s + c.cap, 0);
     $("#totalCap").innerHTML = `合計市值 <b class="num">${fmtCap(tot, data?.currency)}</b> · 資料日 ${esc(data?.asof || "")}`;
-    $("#asof").textContent = `股價日期：台股 ${D.tw?.asof || "—"}／美股 ${D.us?.asof || "—"}`;
+    $("#asof").textContent = `股價：台股 ${D.tw?.asof || "—"}／美股 ${D.us?.asof || "—"}`;
+    $("#btnRefresh").title = `重新載入最新資料（上次更新 ${lastUpdated() || "—"}）`;
     const counts = { 全部: companies().length };
     companies().forEach((c) => (counts[c.sector] = (counts[c.sector] || 0) + 1));
     $("#sectorChips").innerHTML = ["全部", ...Object.keys(M.sectors)].filter((s) => counts[s]).map((s) =>
@@ -290,7 +303,7 @@
     const top = cos[0];
     $("#panel").innerHTML = `<div class="ov">
       <h2>${esc(data?.title || "")}</h2>
-      <p class="lead">點地圖上的公司或左邊清單，就能看到它的全球供應鏈連線、產業位置、財報和股價。${top ? `目前市值最大的是 <b>${esc(top.name)}</b>，約佔這 ${cos.length} 家合計的 <b>${((top.cap / tot) * 100).toFixed(0)}%</b>。` : ""}</p>
+      <p class="lead">點地圖上的公司或${isMobile() ? "「市值排行」清單" : "左邊清單"}，就能看到它的全球供應鏈連線、產業位置、財報和股價。${top ? `目前市值最大的是 <b>${esc(top.name)}</b>，約佔這 ${cos.length} 家合計的 <b>${((top.cap / tot) * 100).toFixed(0)}%</b>。` : ""}</p>
       <div class="sec-title">產業市值占比 <small>合計 ${fmtCap(tot, data?.currency)}</small></div>
       <div class="bar-stack">${secs.map(([s, v]) => `<div title="${esc(s)}" style="width:${(v / tot) * 100}%;background:${M.sectors[s]}"></div>`).join("")}</div>
       <div class="bar-legend">${secs.map(([s, v]) => `<div><i class="dot" style="background:${M.sectors[s]}"></i>${esc(s)}<b>${((v / tot) * 100).toFixed(1)}%</b></div>`).join("")}</div>
@@ -301,6 +314,7 @@
       </div>
       <div class="sec-title">市值前 10</div>
       <div class="chart-box" style="height:260px"><canvas id="ovChart"></canvas></div>
+      <div class="credit"><img src="brand/avatar.png" alt=""><div>由 <b>瑞斯 Ares</b>（RFA 退休規劃顧問）整理製作<br>資料更新於 ${esc(lastUpdated() || "—")} · 僅供參考，不構成投資建議</div></div>
       <div class="tip">小提示：選了公司之後，連線上的點如果是資料集裡的公司（例如台積電的客戶 NVIDIA），點一下就能直接跳過去，台股和美股可以互相切換。地圖可以拖曳旋轉地球。</div>
     </div>`;
     const t10 = cos.slice(0, 10);
@@ -528,6 +542,53 @@
     }));
   }
 
+  // ── 手機版分頁 ──
+  function setMView(v) {
+    document.body.classList.toggle("m-list", v === "list");
+    document.querySelectorAll("[data-mview]").forEach((b) => b.classList.toggle("on", b.dataset.mview === v));
+  }
+
+  // ── 手動更新：重新抓伺服器上最新的資料檔，不用重新整理整頁 ──
+  function lastUpdated() {
+    const t = [D.tw?.updated, D.us?.updated].filter(Boolean).sort().pop();
+    return t ? t.slice(5).replace("-", "/") : "";
+  }
+  function toast(msg) {
+    const el = $("#toast");
+    el.textContent = msg; el.classList.add("show");
+    clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove("show"), 2800);
+  }
+  function loadScript(src) {
+    return new Promise((res, rej) => {
+      const sc = document.createElement("script");
+      sc.src = src; sc.onload = () => { sc.remove(); res(); }; sc.onerror = () => { sc.remove(); rej(new Error(src)); };
+      document.head.appendChild(sc);
+    });
+  }
+  async function reloadData() {
+    const btn = $("#btnRefresh");
+    if (btn.disabled) return;
+    const before = lastUpdated();
+    btn.disabled = true; btn.classList.add("spin");
+    try {
+      const t = Date.now();
+      await Promise.all(["chains", "tw", "us"].map((n) => loadScript(`data/${n}.js?t=${t}`)));
+      D = window.MAP_DATA || D; CHAINS = D.chains || CHAINS;
+      MARKETS.tw.data = D.tw; MARKETS.us.data = D.us;
+      indexData();
+      renderSide(); renderMarkers();
+      if (st.sel && byId[st.sel]) { drawLinks(byId[st.sel], false); renderPanel(); }
+      else if (st.sel) deselect();
+      else renderOverview();
+      const now = lastUpdated();
+      toast(now && now !== before ? `已載入最新資料（更新於 ${now}）` : `已經是最新資料（更新於 ${now || "—"}），每天 07:00、18:00 自動更新`);
+    } catch (e) {
+      toast("更新失敗，請檢查網路後再試一次");
+    } finally {
+      btn.disabled = false; btn.classList.remove("spin");
+    }
+  }
+
   // ── 動作 ──
   function setMarket(mk, keepSel = false) {
     if (!MARKETS[mk]?.data) return;
@@ -547,6 +608,7 @@
     if (st.sector !== "全部" && c.sector !== st.sector) { st.sector = "全部"; renderSide(); renderMarkers(); }
     st.sel = id;
     renderList(); drawLinks(c); renderPanel();
+    if (isMobile()) { setMView("panel"); window.scrollTo({ top: 0, behavior: "smooth" }); }
     const row = document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
     if (row) row.scrollIntoView({ block: "nearest" });
   }
@@ -554,8 +616,9 @@
 
   // ── 事件 ──
   document.addEventListener("click", (e) => {
-    const t = e.target.closest("[data-market],[data-sector],[data-sort],[data-id],[data-tab],[data-ref],[data-lat],[data-theme-set],[data-range],#closeSel");
+    const t = e.target.closest("[data-market],[data-sector],[data-sort],[data-id],[data-tab],[data-ref],[data-lat],[data-theme-set],[data-range],[data-mview],#closeSel");
     if (!t) return;
+    if (t.dataset.mview) return setMView(t.dataset.mview);
     if (t.id === "closeSel") return deselect();
     if (t.dataset.themeSet) return applyTheme(t.dataset.themeSet);
     if (t.dataset.market) return setMarket(t.dataset.market);
@@ -568,9 +631,12 @@
     if (t.dataset.lat) {
       const c = byId[st.sel];
       map.flyTo({ center: [wrapLng(+t.dataset.lng, c ? c.lng : 0), +t.dataset.lat], zoom: 5, duration: 900 });
+      if (isMobile()) window.scrollTo({ top: 0, behavior: "smooth" });
     }
   });
   $("#btnAll").onclick = deselect;
+  $("#btnRefresh").onclick = reloadData;
+  matchMedia("(max-width: 900px)").addEventListener("change", () => setTimeout(() => map && map.resize(), 50));
   $("#btnHome").onclick = goHome;
   $("#btnProj").onclick = () => setGlobe(!st.globe);
   $("#btnGlobal").onclick = () => {
