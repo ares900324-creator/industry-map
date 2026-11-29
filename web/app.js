@@ -640,6 +640,7 @@
   }
 
   function select(id) {
+    if (!byId[id] && id.startsWith("us:") && !D.us) { ensureUS().then(() => byId[id] && select(id)); return; }
     const c = byId[id];
     if (!c) return;
     hideHover();
@@ -666,7 +667,7 @@
     if (t.dataset.mview) return setMView(t.dataset.mview);
     if (t.id === "closeSel") return deselect();
     if (t.dataset.themeSet) return applyTheme(t.dataset.themeSet);
-    if (t.dataset.market) return setMarket(t.dataset.market);
+    if (t.dataset.market) return switchMarket(t.dataset.market);
     if (t.dataset.sector) { st.sector = t.dataset.sector; st.sel = null; clearLinks(); renderSide(); renderMarkers(); renderOverview(); return; }
     if (t.dataset.sort) { st.sort = t.dataset.sort; document.querySelectorAll("[data-sort]").forEach((b) => b.classList.toggle("on", b === t)); return renderList(); }
     if (t.dataset.tab) { st.tab = t.dataset.tab; document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b === t)); return renderTab(byId[st.sel]); }
@@ -1249,6 +1250,64 @@
     makeHeatCard();
   };
 
+  // ── 分享預覽圖（1200×630）產生器：只在網址帶 ?og=1 時開放，平常不會用到 ──
+  if (/[?&]og=1/.test(location.search)) {
+    window.__makeOG = async () => {
+      const T = CARD_THEMES.ink, c = byId["tw:2330"];
+      await fontsReady();
+      try { await document.fonts.load(`900 96px "Noto Serif TC"`, "台美產業地圖瑞斯"); } catch {}
+      const W = 1200, H = 630, P = 70;
+      const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+      const ctx = cv.getContext("2d");
+      const bg = ctx.createLinearGradient(0, 0, W, H); bg.addColorStop(0, T.bg1); bg.addColorStop(1, T.bg0);
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+      const glow = ctx.createRadialGradient(900, 300, 20, 900, 300, 520);
+      glow.addColorStop(0, "rgba(201,164,92,.18)"); glow.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+      const globe = await snapshotGlobe(c, T, 660);
+      if (globe) {
+        ctx.drawImage(globe, 590, -15, 660, 660);
+      }
+      // 品牌
+      const av = 62;
+      ctx.save(); ctx.beginPath(); ctx.arc(P + av / 2, 64 + av / 2, av / 2, 0, Math.PI * 2); ctx.clip();
+      if (avatarImg.complete) ctx.drawImage(avatarImg, P, 64, av, av); ctx.restore();
+      ctx.strokeStyle = T.gold; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(P + av / 2, 64 + av / 2, av / 2 + 5, 0, Math.PI * 2); ctx.stroke();
+      ctx.textBaseline = "alphabetic";
+      ctx.fillStyle = T.text; ctx.font = `700 30px ${SERIF}`; ctx.fillText("瑞斯 Ares", P + av + 22, 94);
+      ctx.fillStyle = T.muted; ctx.font = `500 20px ${FONT}`; ctx.fillText("@ares_0324", P + av + 22, 122);
+      // 標題
+      ctx.fillStyle = T.gold; ctx.font = `600 21px ${FONT}`; spaced(ctx, "TW50 × US100　·　INDUSTRY MAP", P, 236, 4);
+      ctx.fillStyle = T.text; ctx.font = `900 96px ${SERIF}`; ctx.fillText("台美產業地圖", P - 4, 340);
+      hair(ctx, P, 378, P + 120, T.gold);
+      ctx.fillStyle = T.text; ctx.font = `500 30px ${FONT}`; ctx.fillText("台股前 50・美股前 100", P, 434);
+      ctx.fillStyle = T.muted; ctx.font = `500 25px ${FONT}`; ctx.fillText("全球供應鏈｜產業架構｜財報｜配息｜熱力圖", P, 478);
+      ctx.fillStyle = T.gold; ctx.font = `600 22px ${FONT}`; ctx.fillText(SITE_URL, P, H - 62);
+      grain(ctx, W, H, 0.06);
+      return cv;
+    };
+  }
+
+  // ── 美股資料改成背景載入：先讓台股畫面出來，美股資料隨後才抓 ──
+  let usLoading = null;
+  function ensureUS() {
+    if (D.us) return Promise.resolve();
+    if (!usLoading) {
+      usLoading = loadScript(`data/us.js?v=${encodeURIComponent(D.tw?.updated || Date.now())}`).then(() => {
+        D = window.MAP_DATA || D;
+        MARKETS.us.data = D.us;
+        indexData();
+        renderSide();
+        if (st.sel && byId[st.sel]) renderPanel();
+      }).catch(() => { usLoading = null; toast("美股資料載入失敗，請稍後再試"); });
+    }
+    return usLoading;
+  }
+  async function switchMarket(mk) {
+    if (mk === "us" && !D.us) { toast("正在載入美股資料…"); await ensureUS(); }
+    setMarket(mk);
+  }
+
   // ── 啟動 ──
   if (!D.tw && !D.us) {
     $("#panel").innerHTML = `<div class="ov"><h2>還沒有資料</h2><p class="lead">請先在專案資料夾執行 <code>python3 scripts/update_data.py</code>。</p></div>`;
@@ -1261,12 +1320,17 @@
   $("#btnProj").textContent = st.globe ? "切換成平面地圖" : "切換成地球儀";
   initMap();
   checkStale();
-  const h0 = readHash();
-  setMarket(h0?.id === "us" || h0?.id?.startsWith("us:") ? "us" : D.tw ? "tw" : "us");
-  if (h0?.id && byId[h0.id]) {
-    if (h0.tab && ["links", "chain", "fin", "div", "px"].includes(h0.tab)) st.tab = h0.tab;
-    pendingFocus = true;
-    select(h0.id);
-  }
+  (async () => {
+    const h0 = readHash();
+    const wantUS = h0?.id === "us" || h0?.id?.startsWith("us:");
+    if (wantUS || !D.tw) await ensureUS();
+    setMarket(wantUS ? "us" : "tw");
+    if (h0?.id && byId[h0.id]) {
+      if (h0.tab && ["links", "chain", "fin", "div", "px"].includes(h0.tab)) st.tab = h0.tab;
+      pendingFocus = true;
+      select(h0.id);
+    }
+    if (!D.us) setTimeout(ensureUS, 1200);  // 畫面出來後再抓美股
+  })();
   window.addEventListener("hashchange", () => { const h = readHash(); if (h?.id && byId[h.id] && h.id !== st.sel) { if (h.tab) st.tab = h.tab; select(h.id); } });
 })();
