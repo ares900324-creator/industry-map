@@ -314,7 +314,7 @@
       </div>
       <div class="sec-title">市值前 10</div>
       <div class="chart-box" style="height:260px"><canvas id="ovChart"></canvas></div>
-      <div class="credit"><img src="brand/avatar.png" alt=""><div>由 <b>瑞斯 Ares</b> 整理製作 · <a href="https://www.instagram.com/ares_0324/" target="_blank" rel="noopener">IG @ares_0324</a><br>資料更新於 ${esc(lastUpdated() || "—")} · 僅供參考，不構成投資建議</div></div>
+      <div class="credit"><img src="brand/avatar.png" alt=""><div>由 <b>瑞斯 Ares</b> 整理製作 · <a href="https://www.instagram.com/ares_0324/" target="_blank" rel="noopener">IG @ares_0324</a><br>資料更新於 ${esc(lastUpdated() || "—")} · 僅供參考，不構成投資建議 · <button class="link-btn" data-disclaimer>免責聲明</button></div></div>
       <div class="tip">小提示：選了公司之後，連線上的點如果是資料集裡的公司（例如台積電的客戶 NVIDIA），點一下就能直接跳過去，台股和美股可以互相切換。地圖可以拖曳旋轉地球。</div>
     </div>`;
     const t10 = cos.slice(0, 10);
@@ -375,7 +375,7 @@
         </button>`).join("")}</div>`;
     }).join("");
     return `<div class="sec-title">全球供應鏈 <small>共 ${c.links.length} 條連線</small></div>${groups}
-      <div class="src">連線為公開資訊（年報、法說會、新聞）整理的主要往來對象，僅供參考，不代表完整名單。</div>`;
+      <div class="src">連線為公開資訊（年報、法說會、新聞）整理的主要往來對象，僅供參考，不代表完整名單。<button class="link-btn" data-disclaimer>免責聲明</button></div>`;
   }
 
   function tabChain(c) {
@@ -438,7 +438,7 @@
       <div class="sec-title">估值 <small>用 ${esc(MARKETS[c.market].data.asof)} 收盤價</small></div>
       <div class="kpis">${kpi("本益比", c.pe ?? "—", "股價 ÷ 近四季 EPS")}${kpi("股價淨值比", c.pb ?? "—", "股價 ÷ 每股淨值")}
         ${kpi("最新收盤", fmtPrice(c.price), `${esc(MARKETS[c.market].data.asof)}`)}${kpi("近兩年漲跌", retTxt(c, 2), "收盤價相比兩年前")}</div>
-      <div class="src">資料來源：${c.market === "tw" ? "FinMind（公開資訊觀測站季報）、TWSE OpenAPI" : "SEC EDGAR（10-Q／10-K）、Nasdaq"}。金融業沒有毛利率，部分欄位會顯示「—」。數字為自動計算，投資前請以公司公告為準。</div>`;
+      <div class="src">資料來源：${c.market === "tw" ? "FinMind（公開資訊觀測站季報）、TWSE OpenAPI" : "SEC EDGAR（10-Q／10-K）、Nasdaq"}。金融業沒有毛利率，部分欄位會顯示「—」。數字為自動計算，可能有誤差，請以公司公告為準；本頁不構成投資建議。<button class="link-btn" data-disclaimer>免責聲明</button></div>`;
   }
 
   function pxSlice(c, years) {
@@ -525,7 +525,7 @@
         ${kpi(`${label}最高`, fmtPrice(hi), `距高點 ${((last / hi - 1) * 100).toFixed(1)}%`)}
         ${kpi(`${label}最低`, fmtPrice(lo), "收盤價")}
       </div>
-      <div class="src">資料來源：${c.market === "tw" ? "FinMind（證交所日成交資料）" : "Nasdaq 歷史行情"}，收盤價未還原除權息。</div>`;
+      <div class="src">資料來源：${c.market === "tw" ? "FinMind（證交所日成交資料）" : "Nasdaq 歷史行情"}，收盤價未還原除權息。過去表現不代表未來結果。<button class="link-btn" data-disclaimer>免責聲明</button></div>`;
   }
   function drawPx(c) {
     const s = pxSlice(c, st.pxRange);
@@ -672,6 +672,18 @@
     if (e.key === "/" && document.activeElement !== sInput) { e.preventDefault(); sInput.focus(); }
     if (e.key === "Escape" && st.sel && document.activeElement !== sInput) deselect();
   });
+
+  // ── 免責聲明 ──
+  const modal = $("#disclaimer");
+  function openDisclaimer() { modal.hidden = false; modal.querySelector(".notice-ok").focus(); }
+  function closeDisclaimer() { modal.hidden = true; }
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-disclaimer]")) { e.preventDefault(); openDisclaimer(); }
+    else if (e.target.closest("[data-close-modal]") || e.target === modal) closeDisclaimer();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !modal.hidden) closeDisclaimer(); });
+  if (store.get("noticeOk") !== "1") $("#notice").hidden = false;
+  $("#noticeOk").onclick = () => { $("#notice").hidden = true; store.set("noticeOk", "1"); };
 
   // ── 啟動 ──
   if (!D.tw && !D.us) {

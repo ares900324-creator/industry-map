@@ -83,6 +83,24 @@
 
   <section class="panel" id="panel"></section>
   <div class="toast" id="toast" role="status"></div>
+  <div class="notice" id="notice" hidden>
+    <span>本站內容僅供資訊參考，不構成投資建議；數據可能有延遲或誤差，請以官方公告為準。<button class="link-btn" data-disclaimer>看完整免責聲明</button></span>
+    <button class="notice-ok" id="noticeOk">我知道了</button>
+  </div>
+  <div class="modal" id="disclaimer" hidden role="dialog" aria-modal="true" aria-labelledby="dsTitle">
+    <div class="modal-box">
+      <button class="close-btn" data-close-modal title="關閉">✕</button>
+      <h3 id="dsTitle">免責聲明</h3>
+      <ol>
+        <li>本網站內容僅供資訊分享與教育參考，不構成任何投資建議、要約或招攬，也不代表推薦任何個股。</li>
+        <li>股價、市值與財報數據來自公開資料（臺灣證券交易所、FinMind、美國 SEC、Nasdaq），經程式自動整理，可能有延遲、誤差或遺漏，請以公司公告及官方資料為準。</li>
+        <li>供應鏈與產業鏈關係為作者依公開資訊（年報、法說會、新聞）整理，並非完整名單，也可能沒有即時反映最新變化。</li>
+        <li>投資有風險，過去表現不代表未來結果。任何投資決策請自行判斷並承擔風險，必要時請諮詢合格的專業人士。</li>
+        <li>本網站與文中提及的公司沒有任何合作或代言關係；公司名稱與商標屬各公司所有。</li>
+      </ol>
+      <button class="notice-ok" data-close-modal>我了解了</button>
+    </div>
+  </div>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.js"></script>
