@@ -419,6 +419,7 @@
     const kpi = (k, v, h) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div><div class="h">${h}</div></div>`;
     const yo = (v) => (v == null ? "" : `比去年同期 <span class="${cls(v)}">${v > 0 ? "+" : ""}${v}%</span>`);
     return `
+      ${f.flagged?.length || f.hidden?.length ? `<div class="data-warn">⚠ 資料檢查：${f.flagged?.length ? `${f.flagged.join("、")} 的數字與公司公布的月營收對不上，已從圖表與近四季合計排除。` : ""}${f.hidden?.length ? `${f.hidden.join("、")} 的營收基期異常（金融業常見），利潤率不顯示。` : ""}請以公司公告為準。</div>` : ""}
       <a class="ext-card" href="${ext.url}" target="_blank" rel="noopener"><span><b>看${esc(c.name)}的完整財報</b><br><small>${ext.site} · 另開新分頁</small></span><span>↗</span></a>
       <div class="sec-title">每股數字 <small>近四季合計 · 單位：${u}</small></div>
       <div class="kpis">
@@ -569,6 +570,16 @@
   }
   setTimeout(showViews, 1200);
 
+  // ── 資料過期提醒：最後更新超過 3 天就提示 ──
+  function checkStale() {
+    const el = $("#staleBar");
+    const t = [D.tw?.updated, D.us?.updated].filter(Boolean).sort().pop();
+    if (!t) { el.hidden = true; return; }
+    const days = (Date.now() - new Date(t.replace(" ", "T") + ":00+08:00").getTime()) / 864e5;
+    el.hidden = days < 3;
+    if (!el.hidden) el.innerHTML = `⚠ 資料最後更新於 ${esc(lastUpdated())}（${Math.floor(days)} 天前），數字可能不是最新`;
+  }
+
   // ── 手機版分頁 ──
   function setMView(v) {
     document.body.classList.toggle("m-list", v === "list");
@@ -603,7 +614,7 @@
       D = window.MAP_DATA || D; CHAINS = D.chains || CHAINS;
       MARKETS.tw.data = D.tw; MARKETS.us.data = D.us;
       indexData();
-      renderSide(); renderMarkers();
+      renderSide(); renderMarkers(); checkStale();
       if (st.sel && byId[st.sel]) { drawLinks(byId[st.sel], false); renderPanel(); }
       else if (st.sel) deselect();
       else renderOverview();
@@ -1249,6 +1260,7 @@
   st.globe = store.get("globe") !== "0";
   $("#btnProj").textContent = st.globe ? "切換成平面地圖" : "切換成地球儀";
   initMap();
+  checkStale();
   const h0 = readHash();
   setMarket(h0?.id === "us" || h0?.id?.startsWith("us:") ? "us" : D.tw ? "tw" : "us");
   if (h0?.id && byId[h0.id]) {

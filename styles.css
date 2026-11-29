@@ -419,3 +419,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .card-themes[hidden] { display: none; }
 .card-themes button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 4px 14px; font-size: 12px; font-weight: 700; }
 .card-themes button.on { background: var(--text); color: var(--surface); border-color: var(--text); }
+
+.stale-bar { position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%); z-index: 540; background: #fff4d6; color: #7a5300; border: 1px solid #e8c25a; border-radius: 999px; padding: 6px 14px; font-size: 12.5px; font-weight: 700; box-shadow: var(--shadow); white-space: nowrap; max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; }
+.stale-bar[hidden] { display: none; }
+:root[data-theme="dark"] .stale-bar { background: #3a2e10; color: #f3d27a; border-color: #6b5420; }
+.data-warn { background: #fff4d6; color: #6b4a00; border: 1px solid #e8c25a; border-radius: 10px; padding: 9px 12px; font-size: 12.5px; line-height: 1.6; margin-bottom: 10px; }
+:root[data-theme="dark"] .data-warn { background: #3a2e10; color: #f3d27a; border-color: #6b5420; }
+@media (max-width: 900px) { .stale-bar { bottom: 46px; font-size: 11.5px; } }
