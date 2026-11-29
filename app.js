@@ -850,7 +850,7 @@
     paper: { name: "米白", dark: false, bg0: "#f6f1e7", bg1: "#ece4d4", text: "#1b2230", muted: "#7b7f87", gold: "#9c7631", line: "rgba(156,118,49,.4)",
              soft: "rgba(27,34,48,.045)", up: "#c4453a", down: "#2f8a64", sup: "#2c66c4", cus: "#cc6a1f", site: "#2c8f64" },
   };
-  let cardTheme = "ink", cardCompany = null;
+  let cardTheme = "ink", cardCompany = null, cardKind = "company";
   const SERIF = '"Noto Serif TC","Songti TC","PMingLiU",serif';
 
   function grain(ctx, W, H, alpha) {
@@ -917,7 +917,7 @@
   async function makeCompanyCard(c, themeKey) {
     if (!c) return;
     if (!themeKey) track(`ig-card-${c.id.replace(":", "-")}`, `IG 圖卡：${c.name}`, true);
-    cardCompany = c; cardTheme = themeKey || cardTheme;
+    cardCompany = c; cardKind = "company"; cardTheme = themeKey || cardTheme;
     const T = CARD_THEMES[cardTheme];
     toast("正在產生圖卡…");
     await fontsReady();
@@ -1039,7 +1039,9 @@
   }
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-card-theme]");
-    if (b && cardCompany && b.dataset.cardTheme !== cardTheme) makeCompanyCard(cardCompany, b.dataset.cardTheme);
+    if (!b || b.dataset.cardTheme === cardTheme) return;
+    if (cardKind === "heat") makeHeatCard(b.dataset.cardTheme);
+    else if (cardCompany) makeCompanyCard(cardCompany, b.dataset.cardTheme);
   });
 
   // ════════════════ 產業熱力圖 ════════════════
@@ -1067,11 +1069,11 @@
   }
   const RANGE_NAME = { d: "今日", w: "近一週", m: "近一月", y: "今年以來" };
   const RANGE_SCALE = { d: 3, w: 6, m: 12, y: 40 };
-  function heatColor(v, scale, dark) {
-    const neutral = dark ? [52, 60, 74] : [196, 202, 212];
+  function heatColor(v, scale, dark, pal) {
+    const neutral = pal?.neutral ?? (dark ? [52, 60, 74] : [196, 202, 212]);
     if (v == null) return `rgb(${neutral.join(",")})`;
     const t = Math.min(1, Math.abs(v) / scale);
-    const target = v >= 0 ? [214, 48, 49] : [26, 152, 100];
+    const target = v >= 0 ? (pal?.up ?? [214, 48, 49]) : (pal?.down ?? [26, 152, 100]);
     const c_ = neutral.map((n, i) => Math.round(n + (target[i] - n) * (0.25 + 0.75 * t)));
     return Math.abs(v) < 0.05 ? `rgb(${neutral.join(",")})` : `rgb(${c_.join(",")})`;
   }
@@ -1107,26 +1109,27 @@
     const scale = RANGE_SCALE[st.heatRange];
     const rects = [];
     const pad = opts.pad ?? 2, head = opts.head ?? 22;
-    ctx.fillStyle = dark ? "#0d131c" : "#eef2f6"; ctx.fillRect(x0, y0, W, H);
+    const pal = opts.pal;
+    if (!pal) { ctx.fillStyle = dark ? "#0d131c" : "#eef2f6"; ctx.fillRect(x0, y0, W, H); }
     for (const sr of secRects) {
-      ctx.fillStyle = dark ? "#151d29" : "#ffffff";
+      ctx.fillStyle = pal?.box ?? (dark ? "#151d29" : "#ffffff");
       ctx.fillRect(sr.x + pad, sr.y + pad, sr.w - pad * 2, sr.h - pad * 2);
       const showHead = sr.h > head * 2.2 && sr.w > 60;
       if (showHead) {
         ctx.fillStyle = M.sectors[sr.sec] || "#888"; ctx.fillRect(sr.x + pad, sr.y + pad, 4 * (opts.k || 1), head - 4);
-        ctx.fillStyle = dark ? "#e8eef6" : "#16202e"; ctx.font = `700 ${head * 0.58}px ${FONT}`; ctx.textBaseline = "middle";
+        ctx.fillStyle = pal?.text ?? (dark ? "#e8eef6" : "#16202e"); ctx.font = `700 ${head * 0.58}px ${FONT}`; ctx.textBaseline = "middle";
         ctx.fillText(sr.sec, sr.x + pad + 10 * (opts.k || 1), sr.y + pad + head / 2 - 2);
       }
       const inner = squarify(sr.arr.map((c) => ({ c, value: c.cap })), sr.x + pad, sr.y + pad + (showHead ? head : 0), sr.w - pad * 2, sr.h - pad * 2 - (showHead ? head : 0));
       for (const t of inner) {
         const v = periodReturn(t.c, st.heatRange);
-        ctx.fillStyle = heatColor(v, scale, dark);
+        ctx.fillStyle = heatColor(v, scale, dark, pal);
         ctx.fillRect(t.x + 1, t.y + 1, Math.max(0, t.w - 2), Math.max(0, t.h - 2));
         rects.push({ ...t, v });
         const minSide = Math.min(t.w, t.h);
         if (t.w > 34 * (opts.k || 1) && t.h > 22 * (opts.k || 1)) {
           const fs = Math.max(10 * (opts.k || 1), Math.min(minSide / 3.2, 34 * (opts.k || 1)));
-          ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillStyle = pal?.tileText ? pal.tileText(v, scale) : "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
           ctx.font = `700 ${fs}px ${FONT}`;
           let name = t.c.name;
           while (ctx.measureText(name).width > t.w - 8 && name.length > 1) name = name.slice(0, -1);
@@ -1166,27 +1169,73 @@
     if (t) select(t.c.id);
   });
   window.addEventListener("resize", () => drawHeat());
-  $("#heatDownload").onclick = async () => {
-    track(`heatmap-download-${st.market}-${st.heatRange}`, "下載熱力圖", true);
-    $("#cardThemes").hidden = true;
+  const HEAT_PAL = {
+    ink: { box: "rgba(255,255,255,.045)", text: "#f3eee4", neutral: [56, 62, 74], up: [196, 78, 64], down: [44, 142, 106], tileText: () => "#fbf8f2" },
+    paper: { box: "rgba(27,34,48,.05)", text: "#1b2230", neutral: [216, 208, 194], up: [186, 68, 56], down: [48, 126, 94],
+             tileText: (v, sc) => (v == null || Math.abs(v) < sc * 0.18 ? "#1b2230" : "#ffffff") },
+  };
+  async function makeHeatCard(themeKey) {
+    cardKind = "heat"; cardTheme = themeKey || cardTheme;
+    const T = CARD_THEMES[cardTheme], pal = HEAT_PAL[cardTheme];
     await fontsReady();
-    const W = 1080, H = 1350, cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    try { await document.fonts.load(`900 68px "Noto Serif TC"`, "今日近一週月今年以來產業熱力圖"); } catch {}
+    const W = 1080, H = 1350, P = 72;
+    const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
     const ctx = cv.getContext("2d");
-    ctx.fillStyle = "#0e1622"; ctx.fillRect(0, 0, W, H);
-    drawBrand(ctx, 56, 44, 84, "#eef3f9", "@ares_0324 · 台美產業地圖");
+    const bg = ctx.createLinearGradient(0, 0, W * 0.3, H); bg.addColorStop(0, T.bg1); bg.addColorStop(1, T.bg0);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    const glow = ctx.createRadialGradient(W * 0.88, 120, 10, W * 0.88, 120, 560);
+    glow.addColorStop(0, T.dark ? "rgba(201,164,92,.15)" : "rgba(156,118,49,.11)"); glow.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
     const M = MARKETS[st.market];
-    ctx.fillStyle = "#f0bf45"; ctx.font = `900 50px ${FONT}`; ctx.textAlign = "right";
-    ctx.fillText(`${st.market === "tw" ? "台股前 50" : "美股前 100"}｜${RANGE_NAME[st.heatRange]}`, W - 56, 94);
-    ctx.fillStyle = "#93a2b7"; ctx.font = `500 26px ${FONT}`; ctx.fillText(`資料日 ${M.data.asof}${st.sector !== "全部" ? " · " + st.sector : ""}`, W - 56, 132); ctx.textAlign = "left";
-    renderHeat(ctx, 40, 170, W - 80, H - 290, { dark: true, head: 34, pad: 3, k: 1.6 });
+    // 頁首
+    const av = 64, ay = 60;
+    ctx.save(); ctx.beginPath(); ctx.arc(P + av / 2, ay + av / 2, av / 2, 0, Math.PI * 2); ctx.clip();
+    if (avatarImg.complete && avatarImg.naturalWidth) ctx.drawImage(avatarImg, P, ay, av, av);
+    ctx.restore();
+    ctx.strokeStyle = T.gold; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(P + av / 2, ay + av / 2, av / 2 + 5, 0, Math.PI * 2); ctx.stroke();
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = T.text; ctx.font = `700 30px ${SERIF}`; ctx.fillText("瑞斯 Ares", P + av + 24, ay + 30);
+    ctx.fillStyle = T.muted; ctx.font = `500 21px ${FONT}`; ctx.fillText("@ares_0324", P + av + 24, ay + 60);
+    ctx.fillStyle = T.gold; ctx.font = `600 19px ${FONT}`; spaced(ctx, "INDUSTRY  MAP", W - P, ay + 28, 5, "right");
+    ctx.fillStyle = T.muted; ctx.font = `500 21px ${FONT}`; spaced(ctx, M.data.asof.replace(/-/g, "."), W - P, ay + 60, 3, "right");
+    hair(ctx, P, 166, W - P, T.line);
+    // 標題
+    ctx.fillStyle = T.gold; ctx.font = `600 25px ${FONT}`;
+    spaced(ctx, `${st.market === "tw" ? "台股市值前 50" : "美股市值前 100"}${st.sector !== "全部" ? "　·　" + st.sector : ""}　｜　產業熱力圖`, P, 222, 3);
+    ctx.fillStyle = T.text; ctx.font = `900 68px ${SERIF}`;
+    ctx.fillText(`${RANGE_NAME[st.heatRange]}漲跌一覽`, P - 2, 304);
+    const vals = visible().map((c) => periodReturn(c, st.heatRange)).filter((v) => v != null);
+    const ups = vals.filter((v) => v > 0).length, downs = vals.filter((v) => v < 0).length;
+    ctx.textAlign = "right"; ctx.font = `700 30px ${FONT}`;
+    ctx.fillStyle = T.down; const dTxt = `▼ ${downs}`; ctx.fillText(dTxt, W - P, 300);
+    const dW = ctx.measureText(dTxt).width;
+    ctx.fillStyle = T.up; ctx.fillText(`▲ ${ups}`, W - P - dW - 30, 300);
+    ctx.fillStyle = T.muted; ctx.font = `500 20px ${FONT}`; ctx.fillText("上漲／下跌家數", W - P, 254); ctx.textAlign = "left";
+    // 熱力圖本體
+    const tx = 52, ty = 340, tw = W - 104, th = 840;
+    renderHeat(ctx, tx, ty, tw, th, { pal, dark: T.dark, head: 34, pad: 4, k: 1.6 });
     // 色階
-    const lx = 56, ly = H - 92;
-    ctx.font = `500 24px ${FONT}`; ctx.fillStyle = "#93a2b7"; ctx.fillText("跌", lx, ly + 20);
-    for (let i = 0; i <= 10; i++) { const v = (i - 5) / 5 * RANGE_SCALE[st.heatRange]; ctx.fillStyle = heatColor(v, RANGE_SCALE[st.heatRange], true); ctx.fillRect(lx + 40 + i * 30, ly, 28, 26); }
-    ctx.fillStyle = "#93a2b7"; ctx.fillText("漲", lx + 40 + 11 * 30 + 8, ly + 20);
-    ctx.fillText("方塊大小＝市值 · 僅供資訊參考，不構成投資建議", lx, ly + 66);
-    ctx.fillStyle = "#f0bf45"; ctx.font = `700 26px ${FONT}`; ctx.textAlign = "right"; ctx.fillText(SITE_URL, W - 56, ly + 20); ctx.textAlign = "left";
-    await showCard(cv, `熱力圖_${st.market === "tw" ? "台股" : "美股"}_${RANGE_NAME[st.heatRange]}_${M.data.asof}.png`, `${RANGE_NAME[st.heatRange]}產業熱力圖`);
+    const sy = ty + th + 52;
+    ctx.font = `500 22px ${FONT}`; ctx.fillStyle = T.muted; ctx.fillText("跌", P, sy);
+    const sc = RANGE_SCALE[st.heatRange];
+    for (let i = 0; i <= 10; i++) { const v = ((i - 5) / 5) * sc; ctx.fillStyle = heatColor(v, sc, T.dark, pal); rr(ctx, P + 36 + i * 30, sy - 22, 26, 26, 4); ctx.fill(); }
+    ctx.fillStyle = T.muted; ctx.fillText("漲", P + 36 + 11 * 30 + 6, sy);
+    ctx.fillText(`±${sc}% 以上為最深色`, P + 36 + 11 * 30 + 50, sy);
+    ctx.textAlign = "right"; ctx.fillText("方塊大小＝市值", W - P, sy); ctx.textAlign = "left";
+    // 頁尾
+    const fy = H - 104;
+    hair(ctx, P, fy, W - P, T.line);
+    ctx.fillStyle = T.gold; ctx.font = `600 24px ${FONT}`; ctx.fillText(SITE_URL, P, fy + 50);
+    ctx.textAlign = "right"; ctx.fillStyle = T.muted; ctx.font = `500 20px ${FONT}`; ctx.fillText("僅供資訊參考，不構成投資建議", W - P, fy + 50); ctx.textAlign = "left";
+    grain(ctx, W, H, T.dark ? 0.06 : 0.05);
+    document.querySelectorAll("[data-card-theme]").forEach((b) => b.classList.toggle("on", b.dataset.cardTheme === cardTheme));
+    $("#cardThemes").hidden = false;
+    await showCard(cv, `熱力圖_${st.market === "tw" ? "台股" : "美股"}_${RANGE_NAME[st.heatRange]}_${M.data.asof}_${T.name}.png`, `${RANGE_NAME[st.heatRange]}產業熱力圖`);
+  }
+  $("#heatDownload").onclick = () => {
+    track(`heatmap-download-${st.market}-${st.heatRange}`, "下載熱力圖", true);
+    makeHeatCard();
   };
 
   // ── 啟動 ──
