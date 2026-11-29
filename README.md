@@ -1,11 +1,29 @@
 # 台美產業地圖
 
-台股市值前 50 大、美股市值前 100 大的互動產業地圖：總部位置、全球供應鏈連線、上中下游產業架構、季報與兩年股價。
+台股市值前 50 大、美股市值前 100 大的互動產業地圖：總部位置、全球供應鏈連線、上中下游產業架構、季報、配息與兩年股價。由 瑞斯 Ares（IG [@ares_0324](https://www.instagram.com/ares_0324/)）整理製作。
 
-👉 線上版：https://ares900324-creator.github.io/industry-map/（建議用電腦瀏覽）
+👉 線上版：https://ares900324-creator.github.io/industry-map/
 
-- 資料每天 07:00、18:00（台灣時間）自動更新
-- 股價與財報來源：TWSE OpenAPI、FinMind、SEC EDGAR、Nasdaq
+## 自動更新
+- GitHub Actions 每天 **07:00**（美股收盤後）和 **18:00**（台股收盤後，皆為台灣時間）自動抓資料、部署網站，不需要開電腦。
+- 手動更新：到 GitHub 的 Actions →「更新資料並部署」→ Run workflow，或在 Mac 雙擊 `更新資料.command`。
+- 每次的財報數字檢查結果會印在 Actions 的執行紀錄裡。
+
+## 專案結構
+| 路徑 | 內容 |
+|---|---|
+| `web/` | 網站本身（`index.html`、`app.js`、`styles.css`、`data/` 自動產生的資料） |
+| `scripts/update_data.py` | 抓股價、市值、財報、配息，輸出到 `web/data/` |
+| `scripts/curated/` | 人工整理的總部座標、供應鏈、產業鏈、細分產業 |
+| `.github/workflows/update.yml` | 雲端排程 |
+
+## 資料來源
+| 項目 | 台股 | 美股 |
+|---|---|---|
+| 市值排名、收盤價 | TWSE OpenAPI | Nasdaq |
+| 季報 | FinMind（公開資訊觀測站），並以月營收交叉核對 | SEC EDGAR |
+| 股價、配息 | FinMind | Nasdaq／SEC 財報推估 |
+| 地圖 | MapLibre + OpenFreeMap | 同左 |
 
 ## 免責聲明
 1. 本網站內容僅供資訊分享與教育參考，不構成任何投資建議、要約或招攬，也不代表推薦任何個股。
