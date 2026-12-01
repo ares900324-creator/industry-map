@@ -562,7 +562,8 @@
   async function showViews() {
     if (!/github\.io$/.test(location.hostname)) return;
     try {
-      const r = await fetch(`https://aresmap.goatcounter.com/counter/${encodeURIComponent(location.pathname)}.json`);
+      // 用全站總數（含個股頁），並加 no-store：GoatCounter 回應帶 4 小時 Expires，不加的話瀏覽器會一直顯示舊數字
+      const r = await fetch("https://aresmap.goatcounter.com/counter/TOTAL.json", { cache: "no-store" });
       if (!r.ok) return;
       const j = await r.json();
       if (j && j.count) { const el = $("#views"); el.textContent = `👀 累計瀏覽 ${j.count} 次`; el.hidden = false; }
