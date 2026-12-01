@@ -25,7 +25,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700;900&family=Noto+Serif+TC:wght@700;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.css">
-<link rel="stylesheet" href="styles.css?v=20261130002407">
+<link rel="stylesheet" href="styles.css?v=20261201203000">
 </head>
 <body>
 <div class="app">
@@ -41,6 +41,7 @@
       <button data-market="tw" class="on">台股 <small>前 50</small></button>
       <button data-market="us">美股 <small>前 100</small></button>
     </div>
+    <button class="calc-btn" data-calc-open="" title="算存股每年能領多少股利、回測定期定額">💰 存股試算</button>
     <div class="search">
       <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M13 13l4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       <input id="search" placeholder="搜尋公司名稱或代號（台美都找得到）" autocomplete="off">
@@ -105,6 +106,7 @@
   <nav class="m-tabs" aria-label="手機版切換">
     <button data-mview="panel" class="on">公司資訊</button>
     <button data-mview="list">市值排行</button>
+    <button data-calc-open="" class="m-calc">💰 存股試算</button>
   </nav>
 
   <section class="panel" id="panel"></section>
@@ -122,12 +124,35 @@
         <button data-card-theme="ink" class="on">墨金</button>
         <button data-card-theme="paper">米白</button>
       </div>
+      <div class="card-themes" id="cardAmt" hidden>
+        <span>金額</span>
+        <button data-card-amt="0" class="on">隱藏（只顯示 %）</button>
+        <button data-card-amt="1">顯示</button>
+      </div>
       <img id="cardImg" alt="圖卡預覽">
       <div class="card-actions">
         <button class="notice-ok" id="cardSave">下載圖片</button>
         <button class="ghost-btn" id="cardShare" hidden>分享到 App</button>
       </div>
       <p class="card-tip">發 IG 限動：下載後在 IG 選取這張圖即可。電腦版下載後可傳到手機再發。</p>
+    </div>
+  </div>
+  <div class="modal" id="calcModal" hidden role="dialog" aria-modal="true" aria-labelledby="calcTitle">
+    <div class="modal-box calc-box">
+      <button class="close-btn" data-close-calc title="關閉">✕</button>
+      <h3 id="calcTitle">💰 存股試算 <button class="calc-card-btn" data-calc-card title="把試算結果做成 IG 限動圖卡">📸 產生 IG 圖卡</button><button class="ghost-btn calc-share" data-calc-share title="複製這個試算工具的連結">🔗 分享連結</button></h3>
+      <p class="calc-lead">加入想存的股票、輸入金額，算出每年和每月大約能領多少現金股利；已經持有的話填上成本價，還能算資本利得。</p>
+      <div class="calc-add">
+        <input id="calcSearch" placeholder="搜尋股票名稱或代號，加入試算" autocomplete="off">
+        <div class="calc-hits" id="calcHits"></div>
+      </div>
+      <div class="calc-opts">
+        <div class="toggle-row"><button data-calc-basis="ttm">近一年實配</button><button data-calc-basis="fwd">預估配息</button></div>
+        <label>美元匯率 <input id="calcFx" type="number" min="1" step="0.1" inputmode="decimal"></label>
+        <label><input id="calcTax" type="checkbox"> 美股扣 30% 預扣稅</label>
+      </div>
+      <div id="calcBody"></div>
+      <div class="src">金額以新台幣計，美股依上方匯率換算；股數無條件捨去（台股以零股計）。過去配息不代表未來一定會配，本試算僅供參考，不構成投資建議。<button class="link-btn" data-disclaimer>免責聲明</button></div>
     </div>
   </div>
   <div class="modal" id="disclaimer" hidden role="dialog" aria-modal="true" aria-labelledby="dsTitle">
@@ -151,7 +176,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="data/chains.js"></script>
 <script src="data/tw.js"></script>
-<script src="app.js?v=20261130002407"></script>
+<script src="app.js?v=20261201203000"></script>
 <!-- 瀏覽人數統計：GoatCounter（不使用 cookie，不蒐集個資） -->
 <script data-goatcounter="https://aresmap.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 </body>

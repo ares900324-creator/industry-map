@@ -139,12 +139,12 @@ def tw_fallback_loc(addr):
     return 23.7, 120.95
 
 
-def finmind(dataset, code, start, ttl_h=24):
+def finmind(dataset, code, start, ttl_h=24, key=""):
     url = f"https://api.finmindtrade.com/api/v4/data?dataset={dataset}&data_id={code}&start_date={start}"
     token = os.environ.get("FINMIND_TOKEN")
     if token:
         url += "&token=" + token
-    d = fetch(url, cache_name=f"finmind/{dataset}_{code}.json", ttl_h=ttl_h)
+    d = fetch(url, cache_name=f"finmind/{dataset}{key}_{code}.json", ttl_h=ttl_h)
     if d.get("status") != 200:
         raise RuntimeError(d.get("msg"))
     return d["data"]
@@ -296,9 +296,37 @@ def build_fin(Q, equity, assets, liab, shares, unit, unit_name, who="", verify_r
     }
 
 
+LONG_YEARS = 10  # 存股試算回測用的月線長度
+
+
+def long_start():
+    return str(datetime.date.today() - datetime.timedelta(days=365 * LONG_YEARS + 40))
+
+
+def split_long(px):
+    """日線 → 近兩年日線（圖表用）＋ 十年月線（每月最後一個交易日收盤，回測用）"""
+    d, c = px["d"], px["c"]
+    cut = str(datetime.date.today() - datetime.timedelta(days=740))
+    i = next((k for k, x in enumerate(d) if x >= cut), len(d))
+    last = {}
+    for dd, cc in zip(d, c):
+        last[dd[:7]] = cc
+    pxm = None
+    if last:
+        ks = sorted(last)
+        y, m = int(ks[0][:4]), int(ks[0][5:7])
+        out, prev = [], None
+        while f"{y:04d}-{m:02d}" <= ks[-1]:
+            prev = last.get(f"{y:04d}-{m:02d}", prev)  # 停牌的月份沿用前一個月
+            out.append(prev)
+            y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+        pxm = {"s": ks[0], "c": out}
+    return {"d": d[i:], "c": c[i:]}, pxm
+
+
 def yahoo_prices(symbol):
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?range=2y&interval=1d"
-    d = fetch(url, cache_name=f"yahoo/{symbol}.json", ttl_h=12)
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?range=10y&interval=1d"
+    d = fetch(url, cache_name=f"yahoo/{symbol}_10y.json", ttl_h=12)
     res = d["chart"]["result"][0]
     ts, closes = res.get("timestamp") or [], res["indicators"]["quote"][0].get("close") or []
     out_d, out_c = [], []
@@ -310,18 +338,19 @@ def yahoo_prices(symbol):
 
 
 def tw_prices(code):
-    start = str(datetime.date.today() - datetime.timedelta(days=740))
-    rows = finmind("TaiwanStockPrice", code, start, ttl_h=4)
+    """未還原收盤價（股票股利另外記在 sdiv，回測時調整股數）"""
+    rows = finmind("TaiwanStockPrice", code, long_start(), ttl_h=4, key="_10y")
     return {"d": [x["date"] for x in rows], "c": [x["close"] for x in rows]}
 
 
 def nasdaq_prices(sym):
-    start = str(datetime.date.today() - datetime.timedelta(days=740))
+    """Nasdaq 的歷史股價已經依股票分割調整"""
+    start = long_start()
     for s in (sym, sym.replace("-", "."), sym.replace("-", "/")):
         url = (f"https://api.nasdaq.com/api/quote/{urllib.parse.quote(s, safe='')}/historical"
-               f"?assetclass=stocks&fromdate={start}&limit=600")
+               f"?assetclass=stocks&fromdate={start}&limit=3000")
         try:
-            d = fetch(url, cache_name=f"nasdaq/hist_{sym}.json", ttl_h=4, retries=2)
+            d = fetch(url, cache_name=f"nasdaq/hist10_{sym}.json", ttl_h=4, retries=2)
         except Exception:
             continue
         rows = ((d.get("data") or {}).get("tradesTable") or {}).get("rows")
@@ -329,7 +358,7 @@ def nasdaq_prices(sym):
             rows = rows[::-1]
             fmt = lambda t: f"{t[6:10]}-{t[0:2]}-{t[3:5]}"
             return {"d": [fmt(x["date"]) for x in rows], "c": [float(x["close"].replace("$", "").replace(",", "")) for x in rows]}
-        cp = os.path.join(CACHE, f"nasdaq/hist_{sym}.json")
+        cp = os.path.join(CACHE, f"nasdaq/hist10_{sym}.json")
         if os.path.exists(cp):
             os.remove(cp)
     return yahoo_prices(sym)
@@ -346,6 +375,18 @@ def tw_dividends(code):
         if amt > 0 and ex:
             ev.append({"ex": ex, "pay": x.get("CashDividendPaymentDate") or "", "amt": round(amt, 4)})
     return ev
+
+
+def tw_stock_divs(code):
+    """股票股利（盈餘＋公積配股）：每股配 s 元 = 每 1 股多 s/10 股，回測時股數乘上 f"""
+    rows = finmind("TaiwanStockDividend", code, f"{datetime.date.today().year - 20}-01-01", ttl_h=72)
+    out = []
+    for x in rows:
+        s_ = (x.get("StockEarningsDistribution") or 0) + (x.get("StockStatutorySurplus") or 0)
+        ex = x.get("StockExDividendTradingDate") or ""
+        if s_ > 0 and ex and ex >= long_start():
+            out.append({"ex": ex, "f": round(1 + s_ / 10, 4)})
+    return sorted(out, key=lambda e: e["ex"])
 
 
 def us_dividends(sym):
@@ -430,7 +471,7 @@ def div_summary(ev, price, eps_ttm):
     mult = {"月配": 12, "季配": 4, "半年配": 2, "年配": 1}.get(freq)
     fwd = latest * mult if latest and mult else None
     return {
-        "events": [e for e in ev if e["ex"] >= f"{today.year - 6}-01-01"],
+        "events": [e for e in ev if e["ex"] >= f"{today.year - LONG_YEARS - 1}-01-01"],  # 回測要用到十年
         "ttm": r(ttm, 4) if ttm else 0, "yield": r(ttm / price * 100, 2) if ttm and price else None,
         "fwd": r(fwd, 4), "fwdYield": r(fwd / price * 100, 2) if fwd and price else None,
         "freq": freq, "streak": streak, "cagr5": r(cagr, 1),
@@ -475,10 +516,15 @@ def build_tw():
             fin = tw_financials(code, row["shares"])
         except Exception as e:
             print("  ! 財報失敗", code, e); fin = None
+        px = pxm = None
         try:
-            px = tw_prices(code)
+            px, pxm = split_long(tw_prices(code))
         except Exception as e:
-            print("  ! 股價失敗", code, e); px = None
+            print("  ! 股價失敗", code, e)
+        try:
+            sdiv = tw_stock_divs(code)
+        except Exception as e:
+            print("  ! 股票股利失敗", code, e); sdiv = []
         try:
             div = div_summary(tw_dividends(code), row["price"], fin["epsTTM"] if fin else None)
             # FinMind 的配息資料約從 2010 年起（2009 年有缺），連續到 2010 年就視為「以上」
@@ -494,7 +540,7 @@ def build_tw():
             "sector": mt["sector"], "sub": SUB_TW.get(code), **chain_info(mt.get("chain"), mt.get("stage")),
             "lat": mt["lat"], "lng": mt["lng"], "city": mt["city"], "addr": row["addr"], "desc": mt["desc"],
             "price": price_, "change": row["change"], "changePct": r(row["change"] / prev * 100, 2) if prev else None,
-            "cap": row["cap"], "currency": "TWD", "links": links, "fin": fin, "px": px, "div": div,
+            "cap": row["cap"], "currency": "TWD", "links": links, "fin": fin, "px": px, "pxm": pxm, "sdiv": sdiv, "div": div,
             "pe": r(safe_div(price_, fin["epsTTM"]), 1) if fin and fin["epsTTM"] and fin["epsTTM"] > 0 else None,
             "pb": r(safe_div(price_, fin["bvps"]), 2) if fin and fin["bvps"] else None,
         }
@@ -662,10 +708,11 @@ def build_us():
             fin = us_financials(row["cik"], shares)
         except Exception as e:
             print("  ! 財報失敗", sym, e); fin = None
+        px = pxm = None
         try:
-            px = nasdaq_prices(sym)
+            px, pxm = split_long(nasdaq_prices(sym))
         except Exception as e:
-            print("  ! 股價失敗", sym, e); px = None
+            print("  ! 股價失敗", sym, e)
         links = merged_links(mt["links"], MORE_LINKS_US.get(sym, []), "us")
         try:
             ev = us_dividends(sym) or sec_dividends(row["cik"])
@@ -677,7 +724,7 @@ def build_us():
             "sector": mt["sector"], "sub": SUB_US.get(sym), **chain_info(mt.get("chain"), mt.get("stage")),
             "lat": mt["lat"], "lng": mt["lng"], "city": mt["city"], "desc": mt["desc"],
             "price": row["price"], "change": row["change"], "changePct": row["pct"],
-            "cap": row["cap"], "currency": "USD", "links": links, "fin": fin, "px": px, "div": div,
+            "cap": row["cap"], "currency": "USD", "links": links, "fin": fin, "px": px, "pxm": pxm, "div": div,
             "pe": r(safe_div(row["price"], fin["epsTTM"]), 1) if fin and fin["epsTTM"] and fin["epsTTM"] > 0 else None,
             "pb": r(safe_div(row["price"], fin["bvps"]), 2) if fin and fin["bvps"] and fin["bvps"] > 0 else None,
         }

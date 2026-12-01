@@ -308,6 +308,7 @@
     $("#panel").innerHTML = `<div class="ov">
       <h2>${esc(data?.title || "")}</h2>
       <p class="lead">點地圖上的公司或${isMobile() ? "「市值排行」清單" : "左邊清單"}，就能看到它的全球供應鏈連線、產業位置、財報和股價。${top ? `目前市值最大的是 <b>${esc(top.name)}</b>，約佔這 ${cos.length} 家合計的 <b>${((top.cap / tot) * 100).toFixed(0)}%</b>。` : ""}</p>
+      <button class="tool-card" data-calc-open=""><span class="ti">💰</span><span><b>存股試算</b><br><small>輸入想買的股票和金額，算每年、每月能領多少股利，順便看配息穩不穩</small></span><span class="go">開啟 →</span></button>
       <div class="sec-title">產業市值占比 <small>合計 ${fmtCap(tot, data?.currency)}</small></div>
       <div class="bar-stack">${secs.map(([s, v]) => `<div title="${esc(s)}" style="width:${(v / tot) * 100}%;background:${M.sectors[s]}"></div>`).join("")}</div>
       <div class="bar-legend">${secs.map(([s, v]) => `<div><i class="dot" style="background:${M.sectors[s]}"></i>${esc(s)}<b>${((v / tot) * 100).toFixed(1)}%</b></div>`).join("")}</div>
@@ -351,7 +352,7 @@
       </div>
       <div class="p-desc">${esc(c.desc)}</div>
       <div class="tabs" id="tabs">
-        ${[["links", "上下游"], ["chain", "產業架構"], ["fin", "財報"], ["div", "配息"], ["px", "股價"]].map(([k, n]) => `<button data-tab="${k}" class="${st.tab === k ? "on" : ""}">${n}</button>`).join("")}
+        ${[["links", "上下游"], ["sync", "連動"], ["chain", "產業架構"], ["fin", "財報"], ["div", "配息"], ["px", "股價"]].map(([k, n]) => `<button data-tab="${k}" class="${st.tab === k ? "on" : ""}">${n}</button>`).join("")}
         <a class="ext" href="${ext.url}" target="_blank" rel="noopener">完整財報 ↗</a>
       </div>
       <div class="p-body" id="pBody"></div>`;
@@ -366,6 +367,7 @@
     else if (st.tab === "chain") body.innerHTML = tabChain(c);
     else if (st.tab === "fin") { body.innerHTML = tabFin(c); drawFin(c); }
     else if (st.tab === "div") { body.innerHTML = tabDiv(c); drawDiv(c); }
+    else if (st.tab === "sync") { body.innerHTML = tabSync(c); drawSync(c); }
     else { body.innerHTML = tabPx(c); drawPx(c); }
     updateHash();
   }
@@ -717,7 +719,7 @@
   function pick(id) { sRes.classList.remove("show"); sInput.value = ""; select(id); }
   document.addEventListener("keydown", (e) => {
     if (e.key === "/" && document.activeElement !== sInput) { e.preventDefault(); sInput.focus(); }
-    if (e.key === "Escape" && st.sel && document.activeElement !== sInput) deselect();
+    if (e.key === "Escape" && st.sel && document.activeElement !== sInput && $("#calcModal").hidden && $("#cardModal").hidden) deselect();
   });
 
   // ── 免責聲明 ──
@@ -749,6 +751,7 @@
     const sign = (x) => (x > 0 ? "+" : "") + x.toFixed(1);
     const recent = [...v.events].reverse().slice(0, 8);
     return `
+      <button class="tool-card" data-calc-open="${esc(c.id)}"><span class="ti">💰</span><span><b>把${esc(c.name)}加入存股試算</b><br><small>算投入多少錢、每年每月能領多少</small></span><span class="go">試算 →</span></button>
       <div class="sec-title">現金配息 <small>${v.approx ? "依 SEC 財報季別推估" : c.market === "tw" ? "公開資訊觀測站" : "Nasdaq 配息紀錄"}</small></div>
       ${v.next ? `<div class="next-div">📅 下次除息 <b>${esc(v.next.ex)}</b>・每股 <b>${v.next.amt}</b> ${u}${v.next.pay ? `・${esc(v.next.pay)} 發放` : ""}</div>` : ""}
       <div class="kpis">
@@ -788,6 +791,417 @@
       options: chartOpts({ yFmt: (x) => x.toFixed(2) }),
     }));
   }
+
+  // ════════════════ 供應鏈連動 ════════════════
+  st.syncRange = "m";
+  const SYNC_CHART_MONTHS = { d: 1, w: 1, m: 3, y: null };  // null = 今年以來
+  // 上下游：自己登記的連線 + 別家把自己登記成客戶／供應商（反向）
+  function partners(c) {
+    const sup = new Map(), cus = new Map();
+    for (const l of c.links) {
+      const t = l.ref && byId[l.ref];
+      if (!t || t === c) continue;
+      if (l.role === "supplier") sup.set(t.id, { c: t, note: l.note });
+      else if (l.role === "customer") cus.set(t.id, { c: t, note: l.note });
+    }
+    for (const x of Object.values(byId)) {
+      if (x === c) continue;
+      for (const l of x.links) {
+        if (l.ref !== c.id) continue;
+        if (l.role === "customer" && !sup.has(x.id)) sup.set(x.id, { c: x, note: l.note });
+        else if (l.role === "supplier" && !cus.has(x.id)) cus.set(x.id, { c: x, note: l.note });
+      }
+    }
+    return { sup: [...sup.values()], cus: [...cus.values()] };
+  }
+  // 最新一季營收比去年同季
+  function qRevYoY(c) {
+    const f = c.fin;
+    if (!f?.rev || f.rev.length < 5) return null;
+    const a = f.rev.at(-1), b = f.rev.at(-5);
+    if (a == null || !b || (f.flagged || []).includes(f.q.at(-1))) return null;
+    return (a / b - 1) * 100;
+  }
+  // 週報酬相關係數（台美收盤時間不同，用「週」對齊比日更合理）
+  function weekly(c) {
+    const p = c.px, m = new Map();
+    if (!p) return m;
+    const from = new Date(p.d.at(-1)); from.setFullYear(from.getFullYear() - 1);
+    const fs = from.toISOString().slice(0, 10);
+    for (let i = 0; i < p.d.length; i++) {
+      if (p.d[i] < fs) continue;
+      const d = new Date(p.d[i] + "T00:00:00Z");
+      d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));  // 該週週一
+      m.set(d.toISOString().slice(0, 10), p.c[i]);
+    }
+    return m;
+  }
+  const weeklyCache = new WeakMap();
+  function corr(a, b) {
+    if (!weeklyCache.has(a)) weeklyCache.set(a, weekly(a));
+    if (!weeklyCache.has(b)) weeklyCache.set(b, weekly(b));
+    const A = weeklyCache.get(a), B = weeklyCache.get(b);
+    const keys = [...A.keys()].filter((k) => B.has(k)).sort();
+    const x = [], y = [];
+    for (let i = 1; i < keys.length; i++) {
+      x.push(A.get(keys[i]) / A.get(keys[i - 1]) - 1);
+      y.push(B.get(keys[i]) / B.get(keys[i - 1]) - 1);
+    }
+    if (x.length < 20) return null;
+    const mx = x.reduce((s, v) => s + v, 0) / x.length, my = y.reduce((s, v) => s + v, 0) / y.length;
+    let sxy = 0, sxx = 0, syy = 0;
+    for (let i = 0; i < x.length; i++) { sxy += (x[i] - mx) * (y[i] - my); sxx += (x[i] - mx) ** 2; syy += (y[i] - my) ** 2; }
+    return sxx && syy ? sxy / Math.sqrt(sxx * syy) : null;
+  }
+  const corrTag = (r) => r == null ? `<span class="sy-c">—</span>` : `<span class="sy-c ${r >= 0.6 ? "hi" : r >= 0.3 ? "md" : "lo"}" title="近一年週報酬相關係數 ${r.toFixed(2)}">${r >= 0.6 ? "高" : r >= 0.3 ? "中" : "低"} ${r.toFixed(2)}</span>`;
+  const avg = (arr) => { const v = arr.filter((x) => x != null); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
+  const sgn = (v, d = 1) => (v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(d)}%`);
+
+  function tabSync(c) {
+    if (!D.us) { ensureUS(); return `<div class="empty">正在載入美股資料，才能比對台美上下游…</div>`; }
+    const { sup, cus } = partners(c);
+    if (!sup.length && !cus.length) return `<div class="empty">資料集裡還沒有和${esc(c.name)}直接往來的公司（只比對台股前 50、美股前 100）。<br>可以到「上下游」分頁看完整連線。</div>`;
+    const r = st.syncRange, rn = RANGE_NAME[r];
+    const me = periodReturn(c, r);
+    const sAvg = avg(sup.map((p) => periodReturn(p.c, r))), cAvg = avg(cus.map((p) => periodReturn(p.c, r)));
+    const box = (label, v, n, cl = "") => `<div class="${cl}"><span>${label}</span><b class="${cls(v)}">${sgn(v)}</b>${n != null ? `<small>${n} 家平均</small>` : ""}</div>`;
+    let insight = "";
+    if (me != null && (sAvg != null || cAvg != null)) {
+      const parts = [];
+      if (sAvg != null) parts.push(`上游${sAvg > me + 2 ? "漲得比它多" : sAvg < me - 2 ? "表現落後它" : "和它差不多"}`);
+      if (cAvg != null) parts.push(`下游${cAvg > me + 2 ? "漲得比它多" : cAvg < me - 2 ? "表現落後它" : "和它差不多"}`);
+      insight = `<div class="edu">📊 ${rn}，${esc(c.name)} ${sgn(me)}；${parts.join("、")}（差距超過 2 個百分點才算明顯）。</div>`;
+    }
+    const rows = (list) => list
+      .map((p) => ({ ...p, r: periodReturn(p.c, r), y: qRevYoY(p.c), k: corr(c, p.c) }))
+      .sort((a, b) => (b.r ?? -1e9) - (a.r ?? -1e9))
+      .map((p) => `<button class="sy-row" data-ref="${esc(p.c.id)}">
+          <span class="sy-n"><span class="tag ${p.c.market}">${p.c.market === "tw" ? "台" : "美"}</span><b>${esc(p.c.name)}</b><small>${esc(p.note || p.c.sub || "")}</small></span>
+          <span class="num ${cls(p.r)}">${sgn(p.r)}</span>
+          <span class="num ${cls(p.y)}">${sgn(p.y, 0)}</span>
+          ${corrTag(p.k)}
+        </button>`).join("");
+    const head = `<div class="sy-head"><span>公司</span><span>${rn}</span><span>季營收年增</span><span>連動度</span></div>`;
+    const chartLbl = SYNC_CHART_MONTHS[r] ? `近 ${SYNC_CHART_MONTHS[r]} 個月` : "今年以來";
+    return `<div class="sec-title">供應鏈連動 <small>比對資料集內 ${sup.length + cus.length} 家上下游</small></div>
+      <div class="toggle-row" id="syncRow">${Object.entries(RANGE_NAME).map(([k, n]) => `<button data-sync-range="${k}" class="${r === k ? "on" : ""}">${n}</button>`).join("")}</div>
+      <div class="tr-bar sy-bar">${box("上游供應商", sAvg, sup.length || null)}${box(esc(c.name), me, null, "tot")}${box("下游客戶", cAvg, cus.length || null)}</div>
+      ${insight}
+      <div class="sec-title">走勢比較 <small>${chartLbl} · 起點＝100</small></div>
+      <div class="chart-box" style="height:230px"><canvas id="cSync"></canvas></div>
+      ${sup.length ? `<div class="sec-title"><span><i class="ln blue"></i> 上游供應商（${sup.length}）</span></div>${head}${rows(sup)}` : ""}
+      ${cus.length ? `<div class="sec-title"><span><i class="ln orange"></i> 下游客戶（${cus.length}）</span></div>${head}${rows(cus)}` : ""}
+      <div class="src">連動度＝近一年「週」報酬的相關係數（1 代表完全同漲同跌，0 代表沒關係）；台美收盤時間不同，所以用週對齊。季營收年增＝最新一季營收比去年同季。上下游包含對方把${esc(c.name)}列為客戶或供應商的反向連線，只計入台股前 50、美股前 100。漲跌為股價、未含配息，過去表現不代表未來結果。<button class="link-btn" data-disclaimer>免責聲明</button></div>`;
+  }
+  function drawSync(c) {
+    if (!$("#cSync")) return;
+    const p = c.px;
+    if (!p || p.c.length < 2) return;
+    const mo = SYNC_CHART_MONTHS[st.syncRange];
+    let fs;
+    if (mo) { const f = new Date(p.d.at(-1)); f.setMonth(f.getMonth() - mo); fs = f.toISOString().slice(0, 10); }
+    else fs = `${p.d.at(-1).slice(0, 4)}-01-01`;
+    const i0 = Math.max(0, p.d.findIndex((d) => d >= fs));
+    const dates = p.d.slice(i0);
+    // 把別家股價對到自己的交易日（沒交易那天沿用前一天收盤）再換算成起點 100
+    const rebase = (x) => {
+      const q = x.px;
+      if (!q || !q.d.length) return null;
+      let j = 0, last = null;
+      const out = dates.map((d) => { while (j < q.d.length && q.d[j] <= d) last = q.c[j++]; return last; });
+      const b = out.find((v) => v != null);
+      return b ? out.map((v) => (v == null ? null : (v / b) * 100)) : null;
+    };
+    const basket = (list) => {
+      const ser = list.map((pp) => rebase(pp.c)).filter(Boolean);
+      if (!ser.length) return null;
+      return dates.map((_, k) => avg(ser.map((s) => s[k])));
+    };
+    const { sup, cus } = partners(c);
+    const ds = [{ label: c.name, data: rebase(c), borderColor: css("--gold"), borderWidth: 2.6 }];
+    const sb = basket(sup), cb = basket(cus);
+    if (sb) ds.push({ label: `上游平均（${sup.length}）`, data: sb, borderColor: css("--blue"), borderWidth: 1.6 });
+    if (cb) ds.push({ label: `下游平均（${cus.length}）`, data: cb, borderColor: css("--orange"), borderWidth: 1.6 });
+    ds.forEach((d) => Object.assign(d, { pointRadius: 0, tension: 0.15, spanGaps: true, backgroundColor: d.borderColor }));
+    charts.push(new Chart($("#cSync"), {
+      type: "line",
+      data: { labels: dates, datasets: ds },
+      options: { ...chartOpts({ legend: true, yFmt: (v) => v.toFixed(1) }), interaction: { mode: "index", intersect: false } },
+    }));
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sync-range]");
+    if (!b || !st.sel) return;
+    st.syncRange = b.dataset.syncRange;
+    renderTab(byId[st.sel]);
+  });
+
+  // ════════════════ 存股試算 ════════════════
+  const calc = { items: [], fx: 32, basis: "ttm", tax: true, bt: 1, reinvest: false, mode: "lump", dcaAmt: 10000 };
+  const BT_NAME = { 0.5: "半年前", 1: "一年前", 2: "兩年前", 3: "三年前", 5: "五年前", 10: "十年前" };
+  // 回測：照實際持股模擬（台股股票股利會讓股數變多；可選股利再投入）。
+  // 單筆：兩年內用日線，更久用十年月線；定期定額：一律用月線，每月月底扣款買進（可買零股）。
+  // 回傳的金額都以「單位」表示：單筆 1 單位＝投入金額；定期定額 1 單位＝每月扣款金額
+  function backtest(c, years, reinvest, dca) {
+    let d, cl, full;
+    if (!dca && years <= 2) {
+      const s_ = pxSlice(c, years);
+      if (!s_ || s_.c.length < 2) return null;
+      d = s_.d; cl = s_.c; full = s_.full;
+    } else {
+      const m = c.pxm;
+      if (!m || m.c.length < 2) return null;
+      let [y, mo] = m.s.split("-").map(Number);
+      const ds = m.c.map(() => { const k = `${y}-${String(mo).padStart(2, "0")}-31`; if (mo === 12) { y++; mo = 1; } else mo++; return k; });
+      ds[ds.length - 1] = c.px?.d.at(-1) || ds.at(-1);
+      const n = Math.round(years * 12), i0 = Math.max(0, ds.length - 1 - n);
+      full = ds.length - 1 >= n;
+      d = ds.slice(i0); cl = m.c.slice(i0);
+    }
+    const start = d[0], end = d.at(-1), L = d.length;
+    const evs = [...(c.div?.events || []).map((e) => ({ ex: e.ex, amt: e.amt })), ...(c.sdiv || []).map((e) => ({ ex: e.ex, f: e.f }))]
+      .filter((e) => e.ex > start && e.ex <= end).sort((a, b) => (a.ex < b.ex ? -1 : 1));
+    let sh = dca ? 0 : 1 / cl[0], inv = dca ? 0 : 1, divSum = 0, j = 0;
+    const invPath = [];
+    const path = d.map((dd, i) => {
+      while (j < evs.length && evs[j].ex <= dd) {
+        const e = evs[j++];
+        if (e.f) sh *= e.f;
+        else { const cash = sh * e.amt; divSum += cash; if (reinvest) sh += cash / cl[i]; }
+      }
+      if (dca && i < L - 1) { sh += 1 / cl[i]; inv += 1; }  // 最後一點是「現在」，只估值不扣款
+      invPath.push(inv);
+      return sh * cl[i] + (reinvest ? 0 : divSum);
+    });
+    const endV = path.at(-1);
+    const yrs = (new Date(end) - new Date(dca || years > 2 ? start.slice(0, 7) + "-28" : start)) / 3.15576e10;
+    const flows = dca ? d.map((_, i) => (i < L - 1 ? -1 : endV)) : null;
+    return { inv, endV, div: divSum, cap: endV - inv - divSum, total: (endV / inv - 1) * 100,
+      cagr: dca ? irr(flows) : yrs >= 0.95 ? (Math.pow(endV, 1 / yrs) - 1) * 100 : null,
+      full, from: start.slice(0, 7), path, invPath, flows, dates: d };
+  }
+  // 每月現金流的內部報酬率（年化 %），二分法求解
+  function irr(flows) {
+    if (!flows || flows.length < 13) return null;
+    const npv = (r) => flows.reduce((s, f, k) => s + f / Math.pow(1 + r, k), 0);
+    let lo = -0.5, hi = 0.5;
+    if (npv(lo) * npv(hi) > 0) return null;
+    for (let k = 0; k < 80; k++) { const mid = (lo + hi) / 2; if (npv(lo) * npv(mid) <= 0) hi = mid; else lo = mid; }
+    return (Math.pow(1 + (lo + hi) / 2, 12) - 1) * 100;
+  }
+  // 賣出成本估計：台股手續費 0.1425% + 證交稅 0.3%；美股複委託手續費約 0.1%（各券商不同）
+  const SELL_COST = { tw: 0.001425 + 0.003, us: 0.001 };
+  try { Object.assign(calc, JSON.parse(store.get("calc") || "{}")); } catch {}
+  const saveCalc = () => store.set("calc", JSON.stringify(calc));
+  const calcModal = $("#calcModal");
+  const nt = (v) => Math.round(v).toLocaleString();
+  function divStability(v) {
+    if (!v || !v.events?.length) return { t: "沒配息", k: "lo", why: "近幾年沒有現金股利" };
+    if (v.approx) return { t: "資料不足", k: "md", why: "配息由財報推估，歷史不完整" };
+    const why = [];
+    if (v.streak < 5 && !v.streakPlus) why.push(`連續配息只有 ${v.streak} 年`);
+    if (v.cagr5 != null && v.cagr5 < 0) why.push("5 年配息在減少");
+    if (v.payout == null || v.payout > 90) why.push(v.payout == null ? "配發率無法計算（可能虧損）" : `配發率 ${v.payout}% 偏高`);
+    if (v.hasSpecial) why.push("近一年含一次性特別股利");
+    return why.length === 0 ? { t: "穩定", k: "hi", why: "連續配息、配息沒有變少、配發率合理" }
+      : why.length === 1 ? { t: "普通", k: "md", why: why[0] } : { t: "留意", k: "lo", why: why.join("、") };
+  }
+  function calcRows() {
+    const today = new Date().toISOString().slice(0, 10);
+    const yAgo = new Date(); yAgo.setFullYear(yAgo.getFullYear() - 1);
+    const ya = yAgo.toISOString().slice(0, 10);
+    return calc.items.map((it) => {
+      const c = byId[it.id];
+      if (!c) return null;
+      const usd = c.currency === "USD";
+      const pxTwd = (c.price || 0) * (usd ? calc.fx : 1);
+      // 有填成本價＝已經持有：用成本價換算股數；沒填＝現在買進
+      const costTwd = it.cost > 0 ? it.cost * (usd ? calc.fx : 1) : null;
+      const buyPx = costTwd || pxTwd;
+      const shares = buyPx ? (usd ? Math.floor((it.amt / buyPx) * 100) / 100 : Math.floor(it.amt / buyPx)) : 0;
+      const gain = costTwd ? shares * (pxTwd - costTwd) : null;
+      const sellFee = costTwd ? shares * pxTwd * SELL_COST[c.market] : 0;
+      const v = c.div || {};
+      const dps = (calc.basis === "fwd" ? v.fwd ?? v.ttm : v.ttm) || 0;
+      const gross = shares * dps * (usd ? calc.fx : 1);
+      const net = gross * (usd && calc.tax ? 0.7 : 1);
+      // 依近一年實際配息的發放月份，排出每月現金流
+      const months = Array(12).fill(0);
+      const evs = (v.events || []).filter((e) => e.ex > ya && e.ex <= today && !e.special && !v.approx);
+      const evSum = evs.reduce((s, e) => s + e.amt, 0);
+      for (const e of evs) months[+(e.pay || e.ex).slice(5, 7) - 1] += evSum ? net * (e.amt / evSum) : 0;
+      if (!evs.length && net) for (let m = 0; m < 12; m++) months[m] += net / 12;  // 沒有明確月份就平均攤
+      const big = !usd && evs.some((e) => shares * e.amt >= 20000);
+      const tr = backtest(c, calc.bt, calc.reinvest, calc.mode === "dca");
+      return { it, c, usd, shares, dps, gross, net, months, guessMonths: !evs.length && net > 0, big, tr, stab: divStability(v), costTwd, pxTwd, gain, sellFee,
+        yoc: costTwd && dps ? (dps * (usd ? calc.fx : 1) / costTwd) * 100 : null };
+    }).filter(Boolean);
+  }
+  function renderCalc() {
+    const rows = calcRows();
+    const tot = rows.reduce((s, r) => s + r.it.amt, 0);
+    const net = rows.reduce((s, r) => s + r.net, 0), gross = rows.reduce((s, r) => s + r.gross, 0);
+    const months = Array(12).fill(0);
+    rows.forEach((r) => r.months.forEach((v, i) => (months[i] += v)));
+    const dca = calc.mode === "dca";
+    const bt = rows.filter((r) => r.tr);
+    // 每單位代表的金額：單筆＝該檔投入金額；定期定額＝每月總扣款依各檔投入金額比例分配
+    const wSum = bt.reduce((s, r) => s + r.it.amt, 0) || 1;
+    bt.forEach((r) => (r.base = dca ? calc.dcaAmt * (r.it.amt / wSum) : r.it.amt));
+    const sumB = (f) => bt.reduce((s, r) => s + r.base * f(r.tr), 0);
+    const btAmt = sumB((t) => t.inv), btPx = sumB((t) => t.cap), btDiv = sumB((t) => t.div), btEnd = sumB((t) => t.endV);
+    const partial = bt.filter((r) => !r.tr.full);
+    // 組合的路徑、投入、現金流都對齊到最新月份（上市較晚的前面補：單筆當現金、定期定額還沒開始扣）
+    const L = bt.length ? Math.max(...bt.map((r) => r.tr.path.length)) : 0;
+    const align = (key, pad) => Array.from({ length: L }, (_, k) => bt.reduce((s, r) => { const o = L - r.tr[key].length; return s + r.base * (k < o ? pad : r.tr[key][k - o]); }, 0));
+    const pathOK = bt.length > 0 && (calc.bt > 2 || dca);
+    const val = pathOK ? align("path", dca ? 0 : 1) : null, invest = pathOK ? align("invPath", dca ? 0 : 1) : null;
+    const pathDates = pathOK ? bt.find((r) => r.tr.path.length === L).tr.dates : null;
+    const btCagr = dca ? irr(align("flows", 0)) : calc.bt >= 1 && btAmt && btEnd > 0 && !partial.length ? (Math.pow(btEnd / btAmt, 1 / calc.bt) - 1) * 100 : null;
+    const held = rows.filter((r) => r.gain != null);
+    const gainSum = held.reduce((s, r) => s + r.gain, 0), feeSum = held.reduce((s, r) => s + r.sellFee, 0);
+    const heldAmt = held.reduce((s, r) => s + r.it.amt, 0) || 1;
+    const kpi = (k, val, h) => `<div class="kpi"><div class="k">${k}</div><div class="v">${val}</div><div class="h">${h}</div></div>`;
+    calcLast = { rows, tot, net, months, dca, bt, btAmt, btEnd, btPx, btDiv, btCagr, partial, val, invest, pathDates };
+    $("#calcBody").innerHTML = rows.length ? `
+      <div class="calc-list">${rows.map((r) => `
+        <div class="calc-row">
+          <div class="cr-name"><button class="link-btn" data-calc-go="${esc(r.c.id)}"><span class="tag ${r.c.market}">${r.usd ? "美" : "台"}</span><b>${esc(r.c.name)}</b></button><span class="num">${esc(r.c.code)}</span>
+            <span class="sy-c ${r.stab.k}" title="${esc(r.stab.why)}">${r.stab.t}</span></div>
+          <div class="cr-ins">
+            <label class="cr-amt">投入 <input type="number" min="0" step="1000" inputmode="numeric" value="${r.it.amt}" data-calc-amt="${esc(r.c.id)}"> 元</label>
+            <label class="cr-amt">成本價 <input class="cost" type="number" min="0" step="any" inputmode="decimal" value="${r.it.cost || ""}" placeholder="現價 ${fmtPrice(r.c.price)}" data-calc-cost="${esc(r.c.id)}"> ${r.usd ? "美元" : "元"}</label>
+          </div>
+          <div class="cr-out">
+            <span>約 <b class="num">${r.shares.toLocaleString()}</b> 股 · 每股配 ${r.dps ? `${r.dps} ${r.usd ? "美元" : "元"}` : "—"} · 殖利率 ${r.c.div?.[calc.basis === "fwd" ? "fwdYield" : "yield"] ?? "—"}%${r.yoc != null ? ` · 成本殖利率 ${r.yoc.toFixed(2)}%` : ""}</span>
+            <span>每年約領 <b class="num up">${nt(r.net)}</b> 元${r.usd && calc.tax ? "（已扣 30%）" : ""}</span>
+          </div>
+          ${r.gain != null ? `<div class="cr-out cr-gain">
+            <span>成本 ${fmtPrice(r.it.cost)} → 現價 ${fmtPrice(r.c.price)}（${sgn((r.pxTwd / r.costTwd - 1) * 100)}）</span>
+            <span>資本利得 <b class="num ${cls(r.gain)}">${r.gain >= 0 ? "+" : "−"}${nt(Math.abs(r.gain))}</b> 元</span>
+          </div>` : ""}
+          <button class="cr-del" data-calc-del="${esc(r.c.id)}" title="移除">✕</button>
+          <div class="cr-why">${esc(r.stab.why)}</div>
+        </div>`).join("")}</div>
+      <div class="kpis kpis3" style="margin-top:14px">
+        ${kpi("投入總額", `${nt(tot)}<small>元</small>`, `${rows.length} 檔`)}
+        ${kpi("每年股利", `${nt(net)}<small>元</small>`, calc.tax && rows.some((r) => r.usd) ? `稅前 ${nt(gross)} 元` : calc.basis === "fwd" ? "以預估配息計算" : "以近一年實配計算")}
+        ${kpi("平均每月", `${nt(net / 12)}<small>元</small>`, `整體殖利率 ${tot ? ((net / tot) * 100).toFixed(2) : "—"}%`)}
+      </div>
+      ${held.length ? `<div class="sec-title">資本利得 <small>有填成本價的 ${held.length} 檔 · 以最新收盤價計算、尚未賣出</small></div>
+      <div class="tr-bar">
+        <div><span>帳面資本利得</span><b class="${cls(gainSum)}">${gainSum >= 0 ? "+" : "−"}${nt(Math.abs(gainSum))}</b></div>
+        <div><span>− 賣出手續費／稅</span><b>−${nt(feeSum)}</b></div>
+        <div class="tot"><span>＝ 現在賣出實拿（${sgn(((gainSum - feeSum) / heldAmt) * 100)}）</span><b class="${cls(gainSum - feeSum)}">${gainSum - feeSum >= 0 ? "+" : "−"}${nt(Math.abs(gainSum - feeSum))}</b></div>
+      </div>
+      <div class="chain-note">賣出成本以台股手續費 0.1425%＋證交稅 0.3%、美股手續費約 0.1% 估算（實際依券商折扣）。美股成本用目前匯率換算，沒有計入匯差。股票的資本利得目前在台灣免稅；美股賣出的利得屬於海外所得，金額大時要留意最低稅負制。</div>` : ""}
+      <div class="sec-title">每月領多少 <small>依近一年各股的發放月份</small></div>
+      <div class="chart-box" style="height:190px"><canvas id="cCalc"></canvas></div>
+      ${rows.some((r) => r.guessMonths) ? `<div class="chain-note">部分股票沒有近一年的配息月份資料，先平均攤到 12 個月。</div>` : ""}
+      ${bt.length ? `<div class="sec-title">${dca ? `如果${BT_NAME[calc.bt]}開始定期定額` : `如果${BT_NAME[calc.bt]}就買`} <small>${dca ? "每月月底扣款" : "同樣金額"} · 資本利得＋配息</small></div>
+      <div class="toggle-row" style="margin-bottom:4px"><button data-calc-mode="lump" class="${dca ? "" : "on"}">單筆投入</button><button data-calc-mode="dca" class="${dca ? "on" : ""}">定期定額</button></div>
+      ${dca ? `<label class="dca-amt">每月投入 <input id="calcDca" type="number" min="0" step="1000" inputmode="numeric" value="${calc.dcaAmt}"> 元 <small>${bt.length > 1 ? `依上面各檔的投入金額比例分配：${bt.map((r) => `${esc(r.c.name)} ${nt(r.base)}`).join("、")}` : ""}</small></label>` : ""}
+      <div class="toggle-row" style="margin-bottom:4px;flex-wrap:wrap">${[0.5, 1, 2, 3, 5, 10].map((k) => `<button data-calc-bt="${k}" class="${k === calc.bt ? "on" : ""}">${BT_NAME[k]}</button>`).join("")}</div>
+      <div class="toggle-row" style="margin-bottom:8px"><button data-calc-re="0" class="${calc.reinvest ? "" : "on"}">股利領現金</button><button data-calc-re="1" class="${calc.reinvest ? "on" : ""}">股利再投入</button></div>
+      ${calc.bt > 2 || dca ? `<div class="chart-box" style="height:200px"><canvas id="cBt"></canvas></div>` : ""}
+      ${dca ? `<div class="kpis kpis3" style="margin-bottom:8px">
+        ${kpi("累計投入", `${nt(btAmt)}<small>元</small>`, `${Math.max(...bt.map((r) => r.tr.inv))} 個月`)}
+        ${kpi("現在價值", `${nt(btEnd)}<small>元</small>`, calc.reinvest ? "股利已再投入" : "含領到的股利")}
+        ${kpi("年化報酬", btCagr != null ? `${sgn(btCagr)}` : "—", btCagr != null ? "內部報酬率（IRR）" : "期間太短不計算")}
+      </div>` : ""}
+      <div class="tr-bar">
+        <div><span>資本利得</span><b class="${cls(btPx)}">${btPx >= 0 ? "+" : "−"}${nt(Math.abs(btPx))}</b></div>
+        <div><span>＋ ${calc.reinvest ? "配息（已再投入）" : "領到配息"}</span><b class="up">+${nt(btDiv)}</b></div>
+        <div class="tot"><span>＝ 總損益（${sgn(((btPx + btDiv) / btAmt) * 100)}${btCagr != null && !dca ? `・年化 ${sgn(btCagr)}` : ""}）</span><b class="${cls(btPx + btDiv)}">${btPx + btDiv >= 0 ? "+" : "−"}${nt(Math.abs(btPx + btDiv))}</b></div>
+      </div>
+      <table class="div-table bt-table"><thead><tr><th>股票</th>${dca ? "<th>累計投入</th>" : ""}<th>資本利得</th><th>配息</th><th>合計</th><th>年化</th></tr></thead><tbody>
+        ${bt.map((r) => { const g = r.base * r.tr.cap, d = r.base * r.tr.div; return `<tr><td>${esc(r.c.name)}${r.tr.full ? "" : ` <span class="tag">${esc(r.tr.from)} 起</span>`}</td>${dca ? `<td class="num">${nt(r.base * r.tr.inv)}</td>` : ""}<td class="num ${cls(g)}">${g >= 0 ? "+" : "−"}${nt(Math.abs(g))}</td><td class="num up">+${nt(d)}</td><td class="num ${cls(g + d)}">${sgn(r.tr.total, 0)}</td><td class="num ${cls(r.tr.cagr)}">${sgn(r.tr.cagr)}</td></tr>`; }).join("")}
+      </tbody></table>
+      <div class="chain-note">${dca ? "定期定額以每月底收盤價扣款買進（實際扣款日多為 6、16、26 日），可買零股，年化為內部報酬率；" : calc.bt > 2 ? "超過兩年用每月底收盤價計算；" : ""}台股的股票股利（配股）已計入股數，美股股價已含分割調整；${calc.reinvest ? "再投入是在除息當月以月底收盤價買回同一檔；" : ""}未計手續費、稅與匯差，也沒有處理減資。${partial.length ? `標「起」的股票資料沒有涵蓋整段期間（上市較晚或資料源只到那時），從該月${dca ? "才開始扣款" : "起算"}。` : ""}過去表現不代表未來結果。</div>` : ""}
+      ${rows.some((r) => r.big) ? `<div class="data-warn">⚠ 有台股單次配息超過 2 萬元，會被扣 2.11% 二代健保補充保費（上面未扣）。</div>` : ""}
+      <div class="edu">💡 殖利率高不一定好：要一起看「穩定度」和總報酬。股價下跌時，領到的股利可能補不回價差。</div>`
+      : `<div class="empty">還沒有加入股票。<br>用上面的搜尋框加入想存的股票（台美都可以），例如：中華電、台積電、富邦金。</div>`;
+    $("#calcFx").value = calc.fx;
+    $("#calcTax").checked = calc.tax;
+    document.querySelectorAll("[data-calc-basis]").forEach((b) => b.classList.toggle("on", b.dataset.calcBasis === calc.basis));
+    while (calcCharts.length) calcCharts.pop().destroy();
+    if (bt.length && $("#cBt")) {
+      const longest = pathDates;
+      calcCharts.push(new Chart($("#cBt"), {
+        type: "line",
+        data: { labels: longest.map((x) => x.slice(0, 7)), datasets: [
+          { label: "資產價值", data: val.map(Math.round), borderColor: css("--gold"), backgroundColor: css("--gold"), pointRadius: 0, borderWidth: 2.2, tension: 0.15 },
+          { label: dca ? "累計投入" : "投入本金", data: invest.map(Math.round), borderColor: css("--faint"), backgroundColor: css("--faint"), pointRadius: 0, borderWidth: 1.2, borderDash: [4, 4] },
+        ] },
+        options: { ...chartOpts({ legend: true, yFmt: (v) => `${nt(v)} 元` }), interaction: { mode: "index", intersect: false } },
+      }));
+    }
+    if (rows.length && $("#cCalc")) {
+      calcCharts.push(new Chart($("#cCalc"), {
+        type: "bar",
+        data: { labels: months.map((_, i) => `${i + 1}月`), datasets: [{ label: "股利", data: months.map(Math.round), backgroundColor: months.map((v) => (v ? css("--gold") : css("--line"))), borderRadius: 3 }] },
+        options: chartOpts({ yFmt: (v) => `${nt(v)} 元` }),
+      }));
+    }
+  }
+  const calcCharts = [];
+  let calcLast = null;
+  function openCalc(addId) {
+    if (addId && !calc.items.some((x) => x.id === addId)) { calc.items.push({ id: addId, amt: 100000 }); saveCalc(); }
+    calcModal.hidden = false;
+    if (location.hash !== "#calc") history.replaceState(null, "", location.pathname + location.search + "#calc");
+    track("/tool/dividend-calc", "存股試算");
+    if (!D.us && calc.items.some((x) => x.id.startsWith("us:"))) ensureUS().then(renderCalc);
+    renderCalc();
+  }
+  function closeCalc() { calcModal.hidden = true; while (calcCharts.length) calcCharts.pop().destroy(); updateHash(); }
+  document.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-calc-open],[data-close-calc],[data-calc-share],[data-calc-card],[data-calc-del],[data-calc-basis],[data-calc-bt],[data-calc-re],[data-calc-mode],[data-calc-go],[data-calc-pick]");
+    if (e.target === calcModal) return closeCalc();
+    if (!t) return;
+    if (t.hasAttribute("data-calc-open")) return openCalc(t.dataset.calcOpen || null);
+    if (t.hasAttribute("data-close-calc")) return closeCalc();
+    if (t.hasAttribute("data-calc-card")) {
+      if (!calcLast?.rows.length) return toast("先加入至少一檔股票");
+      track("ig-card-calc", "IG 圖卡：存股試算", true);
+      return makeCalcCard();
+    }
+    if (t.hasAttribute("data-calc-share")) {
+      const url = `${location.origin}${location.pathname}#calc`;
+      track("share-calc", "分享連結：存股試算", true);
+      if (isMobile() && navigator.share) { navigator.share({ title: "存股試算｜台美產業地圖", url }).catch(() => {}); return; }
+      navigator.clipboard.writeText(url).then(() => toast("連結已複製，打開就會直接進入存股試算"), () => prompt("複製這個連結：", url));
+      return;
+    }
+    if (t.dataset.calcDel) { calc.items = calc.items.filter((x) => x.id !== t.dataset.calcDel); saveCalc(); return renderCalc(); }
+    if (t.dataset.calcBasis) { calc.basis = t.dataset.calcBasis; saveCalc(); return renderCalc(); }
+    if (t.dataset.calcBt) { calc.bt = +t.dataset.calcBt; saveCalc(); return renderCalc(); }
+    if (t.dataset.calcMode) { calc.mode = t.dataset.calcMode; saveCalc(); return renderCalc(); }
+    if (t.dataset.calcRe) { calc.reinvest = t.dataset.calcRe === "1"; saveCalc(); return renderCalc(); }
+    if (t.dataset.calcGo) { closeCalc(); return select(t.dataset.calcGo); }
+    if (t.dataset.calcPick) {
+      if (!calc.items.some((x) => x.id === t.dataset.calcPick)) calc.items.push({ id: t.dataset.calcPick, amt: 100000 });
+      saveCalc(); $("#calcSearch").value = ""; $("#calcHits").innerHTML = ""; return renderCalc();
+    }
+  });
+  calcModal.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.dataset.calcAmt) { const it = calc.items.find((x) => x.id === t.dataset.calcAmt); if (it) it.amt = Math.max(0, +t.value || 0); }
+    else if (t.dataset.calcCost) { const it = calc.items.find((x) => x.id === t.dataset.calcCost); if (it) it.cost = Math.max(0, +t.value || 0) || null; }
+    else if (t.id === "calcFx") calc.fx = Math.max(1, +t.value || 32);
+    else if (t.id === "calcDca") calc.dcaAmt = Math.max(0, +t.value || 0);
+    else if (t.id === "calcTax") calc.tax = t.checked;
+    else return;
+    saveCalc(); renderCalc();
+  });
+  $("#calcSearch").addEventListener("input", () => {
+    if (!D.us) ensureUS();
+    const q = $("#calcSearch").value.trim().toLowerCase();
+    const hits = q ? Object.values(byId).filter((c) => c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q)).slice(0, 8) : [];
+    $("#calcHits").innerHTML = hits.map((c) => `<button data-calc-pick="${esc(c.id)}"><span class="tag ${c.market}">${c.market === "tw" ? "台" : "美"}</span><b>${esc(c.name)}</b><span class="num">${esc(c.code)}</span><span class="h">殖利率 ${c.div?.yield ?? "—"}%${calc.items.some((x) => x.id === c.id) ? " · 已加入" : ""}</span></button>`).join("");
+  });
+  $("#calcSearch").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#calcHits [data-calc-pick]")?.click(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !calcModal.hidden) closeCalc(); });
 
   // ════════════════ 分享連結 ════════════════
   function updateHash() {
@@ -841,6 +1255,7 @@
     $("#cardTitle").textContent = title;
     const file = new File([cardBlob], name, { type: "image/png" });
     $("#cardShare").hidden = !(navigator.canShare && navigator.canShare({ files: [file] }));
+    if (cardKind !== "calc") $("#cardAmt").hidden = true;
     $("#cardModal").hidden = false;
   }
   $("#cardSave").onclick = () => {
@@ -1054,8 +1469,171 @@
     const b = e.target.closest("[data-card-theme]");
     if (!b || b.dataset.cardTheme === cardTheme) return;
     if (cardKind === "heat") makeHeatCard(b.dataset.cardTheme);
+    else if (cardKind === "calc") makeCalcCard(b.dataset.cardTheme);
     else if (cardCompany) makeCompanyCard(cardCompany, b.dataset.cardTheme);
   });
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-card-amt]");
+    if (!b || (b.dataset.cardAmt === "1") === cardShowAmt) return;
+    cardShowAmt = b.dataset.cardAmt === "1";
+    makeCalcCard(cardTheme);
+  });
+
+  // ════════════════ 存股試算 IG 圖卡（1080×1920） ════════════════
+  let cardShowAmt = false;
+  const wan = (v) => (Math.abs(v) >= 1e8 ? `${(v / 1e8).toFixed(2)} 億` : Math.abs(v) >= 1e4 ? `${(v / 1e4).toFixed(Math.abs(v) >= 1e6 ? 0 : 1)} 萬` : `${nt(v)}`);
+  async function makeCalcCard(themeKey) {
+    const R = calcLast;
+    if (!R?.rows.length) return;
+    cardKind = "calc"; cardTheme = themeKey || cardTheme;
+    const T = CARD_THEMES[cardTheme], show = cardShowAmt;
+    toast("正在產生圖卡…");
+    await fontsReady();
+    try { await Promise.all(["900 130px", "700 60px"].map((f) => document.fonts.load(`${f} "Noto Serif TC"`, "年化總報酬每年約領股利組合殖利率萬億元0123456789+-%.×倍"))); } catch {}
+    const W = 1080, H = 1920, P = 84;
+    const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d");
+    const bg = ctx.createLinearGradient(0, 0, W * 0.3, H); bg.addColorStop(0, T.bg1); bg.addColorStop(1, T.bg0);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    const glow = ctx.createRadialGradient(W * 0.85, 260, 20, W * 0.85, 260, 700);
+    glow.addColorStop(0, T.dark ? "rgba(201,164,92,.16)" : "rgba(156,118,49,.12)"); glow.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+    const pct = (v, d = 1) => (v == null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}%`);
+
+    // ── 頁首 ──
+    const av = 76, ay = 92;
+    ctx.save(); ctx.beginPath(); ctx.arc(P + av / 2, ay + av / 2, av / 2, 0, Math.PI * 2); ctx.clip();
+    if (avatarImg.complete && avatarImg.naturalWidth) ctx.drawImage(avatarImg, P, ay, av, av);
+    ctx.restore();
+    ctx.strokeStyle = T.gold; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(P + av / 2, ay + av / 2, av / 2 + 5, 0, Math.PI * 2); ctx.stroke();
+    ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
+    ctx.fillStyle = T.text; ctx.font = `700 34px ${SERIF}`; ctx.fillText("瑞斯 Ares", P + av + 26, ay + 36);
+    ctx.fillStyle = T.muted; ctx.font = `500 23px ${FONT}`; ctx.fillText("@ares_0324", P + av + 26, ay + 70);
+    ctx.fillStyle = T.gold; ctx.font = `600 20px ${FONT}`; spaced(ctx, "DIVIDEND  PLAN", W - P, ay + 34, 5, "right");
+    ctx.fillStyle = T.muted; ctx.font = `500 22px ${FONT}`; spaced(ctx, (D.tw?.asof || "").replace(/-/g, "."), W - P, ay + 70, 3, "right");
+    hair(ctx, P, 214, W - P, T.line);
+
+    // ── 主標：回測結果 ──
+    const hasBt = R.bt.length > 0, mult = R.btAmt ? R.btEnd / R.btAmt : null;
+    const yrsTxt = BT_NAME[calc.bt];
+    let kicker, big, bigLabel, sub;
+    if (hasBt && R.dca) {
+      kicker = `定期定額回測　｜　${yrsTxt}開始每月扣款`;
+      bigLabel = "年化報酬"; big = pct(R.btCagr);
+      sub = show ? `每月 ${nt(calc.dcaAmt)} 元，累計投入 ${wan(R.btAmt)} → 現在 ${wan(R.btEnd)}` : `累計投入的錢，現在變成 ${mult.toFixed(2)} 倍`;
+    } else if (hasBt) {
+      kicker = `單筆投入回測　｜　${yrsTxt}買進`;
+      bigLabel = "總報酬"; big = pct(R.btEnd / R.btAmt * 100 - 100, 0);
+      sub = (show ? `投入 ${wan(R.btAmt)} → 現在 ${wan(R.btEnd)}` : `本金變成 ${mult.toFixed(2)} 倍`) + (R.btCagr != null ? `　·　年化 ${pct(R.btCagr)}` : "");
+    } else {
+      kicker = "存股試算"; bigLabel = "組合殖利率"; big = R.tot ? `${(R.net / R.tot * 100).toFixed(2)}%` : "—";
+      sub = show ? `每年約領 ${nt(R.net)} 元股利` : "以近一年配息計算";
+    }
+    if (calc.reinvest && hasBt) kicker += "　·　股利再投入";
+    ctx.fillStyle = T.gold; ctx.font = `600 27px ${FONT}`; spaced(ctx, kicker, P, 300, 3);
+    ctx.fillStyle = T.muted; ctx.font = `500 30px ${FONT}`; ctx.fillText(bigLabel, P, 372);
+    const upCol = (s) => (s.startsWith("−") ? T.down : T.up);
+    ctx.fillStyle = hasBt ? upCol(big) : T.text; ctx.font = `900 150px ${SERIF}`;
+    let bs = 150; while (ctx.measureText(big).width > W - P * 2 && bs > 70) { bs -= 6; ctx.font = `900 ${bs}px ${SERIF}`; }
+    ctx.fillText(big, P - 6, 372 + bs * 0.95);
+    let y = 372 + bs * 0.95 + 64;
+    ctx.fillStyle = T.text; fitText(ctx, sub, W - P * 2, 500, 32); ctx.fillText(sub, P, y);
+
+    // ── 資產走勢 ──
+    y += 46;
+    if (R.val && R.val.length > 1) {
+      const cx0 = P, cx1 = W - P, cy0 = y + 20, cy1 = y + 380;
+      const max = Math.max(...R.val, ...R.invest) * 1.06;
+      const X = (i) => cx0 + (i / (R.val.length - 1)) * (cx1 - cx0), Y = (v) => cy1 - (v / max) * (cy1 - cy0);
+      ctx.fillStyle = T.soft; rr(ctx, cx0 - 20, cy0 - 20, cx1 - cx0 + 40, cy1 - cy0 + 40, 18); ctx.fill();
+      for (let g = 1; g <= 3; g++) hair(ctx, cx0, cy1 - (g / 4) * (cy1 - cy0), cx1, T.dark ? "rgba(255,255,255,.06)" : "rgba(0,0,0,.06)");
+      const grad = ctx.createLinearGradient(0, cy0, 0, cy1); grad.addColorStop(0, T.gold + "66"); grad.addColorStop(1, T.gold + "00");
+      ctx.beginPath(); R.val.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)))); ctx.lineTo(X(R.val.length - 1), cy1); ctx.lineTo(cx0, cy1); ctx.closePath();
+      ctx.fillStyle = grad; ctx.fill();
+      ctx.beginPath(); R.val.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)))); ctx.strokeStyle = T.gold; ctx.lineWidth = 5; ctx.lineJoin = "round"; ctx.stroke();
+      ctx.beginPath(); R.invest.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)))); ctx.setLineDash([10, 9]); ctx.strokeStyle = T.muted; ctx.lineWidth = 2.5; ctx.stroke(); ctx.setLineDash([]);
+      const ex = X(R.val.length - 1), ey = Y(R.val.at(-1));
+      ctx.fillStyle = T.gold; ctx.beginPath(); ctx.arc(ex, ey, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.font = `700 30px ${SERIF}`; ctx.textAlign = "right"; ctx.fillStyle = T.text;
+      ctx.fillText(show ? wan(R.val.at(-1)) : `×${mult.toFixed(1)}`, ex - 20, Math.max(cy0 + 34, ey + 10));
+      ctx.font = `500 22px ${FONT}`; ctx.fillStyle = T.muted; ctx.fillText(R.pathDates.at(-1).slice(0, 7).replace("-", "."), cx1, cy1 + 48);
+      ctx.textAlign = "left"; ctx.fillText(R.pathDates[0].slice(0, 7).replace("-", "."), cx0, cy1 + 48);
+      // 圖例
+      ctx.font = `500 22px ${FONT}`; let lx = cx0 + 260;
+      for (const [t, col, dash] of [["資產價值", T.gold, false], [R.dca ? "累計投入" : "投入本金", T.muted, true]]) {
+        ctx.strokeStyle = col; ctx.lineWidth = dash ? 2.5 : 5; ctx.setLineDash(dash ? [8, 6] : []);
+        ctx.beginPath(); ctx.moveTo(lx, cy1 + 40); ctx.lineTo(lx + 40, cy1 + 40); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = T.muted; ctx.fillText(t, lx + 52, cy1 + 48); lx += ctx.measureText(t).width + 110;
+      }
+      y = cy1 + 110;
+    }
+
+    // ── 組合明細 ──
+    ctx.fillStyle = T.gold; ctx.font = `600 22px ${FONT}`; spaced(ctx, `PORTFOLIO　組合　${R.rows.length} 檔`, P, y, 4);
+    ctx.textAlign = "right"; ctx.fillStyle = T.muted; ctx.font = `500 21px ${FONT}`;
+    ctx.fillText(hasBt ? `比例　殖利率　${R.dca ? "年化" : calc.bt >= 1 ? "年化" : "報酬"}` : "比例　殖利率", W - P, y); ctx.textAlign = "left";
+    hair(ctx, P, y + 20, W - P, T.line);
+    const list = [...R.rows].sort((a, b) => b.it.amt - a.it.amt);
+    const footY = H - 120, divBlockH = 250;
+    const maxRows = Math.max(2, Math.floor((footY - divBlockH - (y + 40)) / 74));
+    const shown = list.slice(0, list.length > maxRows ? maxRows - 1 : maxRows);
+    let ry = y + 40;
+    for (const r of shown) {
+      ry += 56;
+      const tagTxt = r.usd ? "美" : "台";
+      ctx.font = `700 20px ${FONT}`; ctx.fillStyle = r.usd ? T.cus + "33" : T.sup + "33"; rr(ctx, P, ry - 30, 38, 36, 8); ctx.fill();
+      ctx.fillStyle = r.usd ? T.cus : T.sup; ctx.textAlign = "center"; ctx.fillText(tagTxt, P + 19, ry - 5); ctx.textAlign = "left";
+      ctx.fillStyle = T.text; ctx.font = `700 36px ${SERIF}`; let nm = r.c.name; while (ctx.measureText(nm).width > 330 && nm.length > 2) nm = nm.slice(0, -1);
+      ctx.fillText(nm, P + 56, ry);
+      const nw = ctx.measureText(nm).width;
+      ctx.fillStyle = T.muted; ctx.font = `500 22px ${FONT}`; ctx.fillText(r.c.code, P + 66 + nw, ry);
+      // 穩定度
+      const sc = { hi: T.gold, md: T.sup, lo: T.muted }[r.stab.k];
+      ctx.font = `700 20px ${FONT}`; const stw = ctx.measureText(r.stab.t).width + 24, stx = P + 66 + nw + ctx.measureText(r.c.code).width + 18;
+      if (stx + stw < W - P - 380) { ctx.strokeStyle = sc; ctx.lineWidth = 1.5; rr(ctx, stx, ry - 29, stw, 34, 17); ctx.stroke(); ctx.fillStyle = sc; ctx.fillText(r.stab.t, stx + 12, ry - 5); }
+      // 右側數字
+      ctx.textAlign = "right"; ctx.font = `700 30px ${SERIF}`;
+      const ret = hasBt && r.tr ? (calc.bt >= 1 || R.dca ? r.tr.cagr : r.tr.total) : undefined;
+      let rx = W - P;
+      if (hasBt) { ctx.fillStyle = ret == null ? T.muted : ret >= 0 ? T.up : T.down; ctx.fillText(ret == null ? "—" : pct(ret), rx, ry); rx -= 150; }
+      ctx.fillStyle = T.text; ctx.fillText(`${r.c.div?.yield ?? "—"}%`, rx, ry); rx -= 140;
+      ctx.fillStyle = T.muted; ctx.fillText(`${Math.round(r.it.amt / R.tot * 100)}%`, rx, ry);
+      ctx.textAlign = "left";
+      ry += 18; hair(ctx, P, ry, W - P, T.dark ? "rgba(255,255,255,.07)" : "rgba(0,0,0,.07)");
+    }
+    if (list.length > shown.length) { ry += 44; ctx.fillStyle = T.muted; ctx.font = `500 24px ${FONT}`; ctx.fillText(`另外還有 ${list.length - shown.length} 檔`, P, ry); }
+
+    // ── 股利現金流 ──
+    const dy = footY - divBlockH + 40;
+    ctx.fillStyle = T.gold; ctx.font = `600 22px ${FONT}`; spaced(ctx, "DIVIDENDS　每年股利", P, dy, 4);
+    hair(ctx, P, dy + 20, W - P, T.line);
+    ctx.fillStyle = T.muted; ctx.font = `500 23px ${FONT}`; ctx.fillText(show ? "每年約領" : "組合殖利率", P, dy + 70);
+    ctx.fillStyle = T.text; ctx.font = `700 64px ${SERIF}`;
+    ctx.fillText(show ? `${nt(R.net)}` : `${R.tot ? (R.net / R.tot * 100).toFixed(2) : "—"}%`, P, dy + 146);
+    if (show) { const w_ = ctx.measureText(nt(R.net)).width; ctx.fillStyle = T.muted; ctx.font = `500 26px ${FONT}`; ctx.fillText(`元　平均每月 ${nt(R.net / 12)}`, P + w_ + 12, dy + 146); }
+    // 12 個月長條（只看比例，不標金額）
+    const mMax = Math.max(...R.months, 1), bx0 = W - P - 12 * 34 + 8, by1 = dy + 148, bh = 72;
+    R.months.forEach((v, i) => {
+      const h = Math.max(4, (v / mMax) * bh);
+      ctx.fillStyle = v ? T.gold : T.soft.replace(".045", ".12"); rr(ctx, bx0 + i * 34, by1 - h, 24, h, 4); ctx.fill();
+    });
+    ctx.fillStyle = T.muted; ctx.font = `500 19px ${FONT}`; ctx.textAlign = "center";
+    [1, 4, 7, 10, 12].forEach((m) => ctx.fillText(`${m}月`, bx0 + (m - 1) * 34 + 12, by1 + 28));
+    ctx.textAlign = "right"; ctx.fillText(`${R.months.filter((v) => v > 0).length} 個月有股利入帳`, W - P, dy + 64); ctx.textAlign = "left";
+
+    // ── 頁尾 ──
+    hair(ctx, P, footY, W - P, T.line);
+    ctx.fillStyle = T.gold; ctx.font = `600 25px ${FONT}`; ctx.fillText(`${SITE_URL}/#calc`, P, footY + 50);
+    ctx.textAlign = "right"; ctx.fillStyle = T.text; ctx.font = `700 22px ${FONT}`; ctx.fillText("免費試算你的存股組合 →", W - P, footY + 50);
+    ctx.textAlign = "left"; ctx.fillStyle = T.muted; ctx.font = `500 19px ${FONT}`;
+    ctx.fillText("歷史回測不代表未來報酬，未計手續費、稅與匯差；本圖僅供參考，不構成投資建議。", P, footY + 88);
+
+    grain(ctx, W, H, T.dark ? 0.06 : 0.05);
+    document.querySelectorAll("[data-card-theme]").forEach((b) => b.classList.toggle("on", b.dataset.cardTheme === cardTheme));
+    document.querySelectorAll("[data-card-amt]").forEach((b) => b.classList.toggle("on", (b.dataset.cardAmt === "1") === show));
+    $("#cardThemes").hidden = false; $("#cardAmt").hidden = false;
+    await showCard(cv, `存股試算_${R.dca ? "定期定額" : "單筆"}_${yrsTxt}_${T.name}.png`, "存股試算 IG 圖卡");
+  }
 
   // ════════════════ 產業熱力圖 ════════════════
   st.view = "map"; st.heatRange = "d";
@@ -1327,11 +1905,12 @@
     if (wantUS || !D.tw) await ensureUS();
     setMarket(wantUS ? "us" : "tw");
     if (h0?.id && byId[h0.id]) {
-      if (h0.tab && ["links", "chain", "fin", "div", "px"].includes(h0.tab)) st.tab = h0.tab;
+      if (h0.tab && ["links", "sync", "chain", "fin", "div", "px"].includes(h0.tab)) st.tab = h0.tab;
       pendingFocus = true;
       select(h0.id);
     }
+    if (h0?.id === "calc") openCalc();
     if (!D.us) setTimeout(ensureUS, 1200);  // 畫面出來後再抓美股
   })();
-  window.addEventListener("hashchange", () => { const h = readHash(); if (h?.id && byId[h.id] && h.id !== st.sel) { if (h.tab) st.tab = h.tab; select(h.id); } });
+  window.addEventListener("hashchange", () => { const h = readHash(); if (h?.id === "calc") return openCalc(); if (h?.id && byId[h.id] && h.id !== st.sel) { if (h.tab) st.tab = h.tab; select(h.id); } });
 })();
