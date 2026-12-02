@@ -303,6 +303,26 @@ def long_start():
     return str(datetime.date.today() - datetime.timedelta(days=365 * LONG_YEARS + 40))
 
 
+def catch_up(row, px, key_pct=None, force=False):
+    """收盤快照（TWSE STOCK_DAY_ALL、Nasdaq screener）常常晚一天才更新，歷史股價卻已經有最新收盤。
+    若快照的價格與漲跌剛好等於「前一個交易日」，就改用歷史股價最後兩天，並等比例調整市值。"""
+    if not px or len(px["c"]) < 3:
+        return False
+    c = px["c"]
+    near = lambda a, b: abs(a - b) <= max(0.01, abs(b) * 0.0005)
+    p0, ch0 = row["price"], row["change"]
+    if near(p0, c[-1]) and near(ch0, c[-1] - c[-2]):
+        return False  # 快照已是最新
+    if not force and not (near(p0, c[-2]) and near(ch0, c[-2] - c[-3])):
+        return False  # 對不上，維持原樣
+    row["cap"] = row["cap"] * c[-1] / p0 if p0 else row["cap"]
+    row["price"], row["change"] = c[-1], round(c[-1] - c[-2], 4)
+    if key_pct:
+        row[key_pct] = round(row["change"] / c[-2] * 100, 3) if c[-2] else None
+    row["date"] = px["d"][-1]
+    return True
+
+
 def split_long(px):
     """日線 → 近兩年日線（圖表用）＋ 十年月線（每月最後一個交易日收盤，回測用）"""
     d, c = px["d"], px["c"]
@@ -521,6 +541,9 @@ def build_tw():
             px, pxm = split_long(tw_prices(code))
         except Exception as e:
             print("  ! 股價失敗", code, e)
+        row = dict(row)
+        if catch_up(row, px, force=bool(px and px["d"] and px["d"][-1] > asof)):
+            print("  ↻ 快照較舊，改用最新收盤：", code, row["date"], row["price"])
         try:
             sdiv = tw_stock_divs(code)
         except Exception as e:
@@ -548,6 +571,7 @@ def build_tw():
     print("▶ 台股：抓 50 家季報與股價（FinMind 免費額度約 300 次／小時，已做快取）")
     with ThreadPoolExecutor(4) as ex:
         cos = list(ex.map(one, enumerate(top)))
+    asof = max([asof] + [c["px"]["d"][-1] for c in cos if c["px"] and c["px"]["d"]])
     return {"market": "tw", "title": "台股市值前 50 大", "asof": asof, "currency": "TWD", "companies": cos}
 
 
@@ -713,6 +737,9 @@ def build_us():
             px, pxm = split_long(nasdaq_prices(sym))
         except Exception as e:
             print("  ! 股價失敗", sym, e)
+        row = dict(row)
+        if catch_up(row, px, "pct", force=bool(stale and px and px["d"][-1] >= latest)):
+            print("  ↻ 快照較舊，改用最新收盤：", sym, row["date"], row["price"])
         links = merged_links(mt["links"], MORE_LINKS_US.get(sym, []), "us")
         try:
             ev = us_dividends(sym) or sec_dividends(row["cik"])
@@ -728,6 +755,19 @@ def build_us():
             "pe": r(safe_div(row["price"], fin["epsTTM"]), 1) if fin and fin["epsTTM"] and fin["epsTTM"] > 0 else None,
             "pb": r(safe_div(row["price"], fin["bvps"]), 2) if fin and fin["bvps"] and fin["bvps"] > 0 else None,
         }
+
+    # Nasdaq screener 常常隔天中午才更新；用前幾大公司判斷整份快照是不是停在前一個交易日
+    votes, latest = 0, ""
+    for row in top[:5]:
+        try:
+            hp = nasdaq_prices(row["sym"])
+            votes += catch_up(dict(row), hp)
+            latest = max(latest, hp["d"][-1])
+        except Exception:
+            pass
+    stale = votes >= 3
+    if stale:
+        print("  ↻ Nasdaq 快照停在前一個交易日，全部改用歷史股價的最新收盤")
 
     print("▶ 美股：抓 100 家 SEC 季報與股價")
     with ThreadPoolExecutor(6) as ex:
