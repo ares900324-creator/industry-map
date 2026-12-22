@@ -346,7 +346,8 @@ def split_long(px):
 
 def yahoo_prices(symbol):
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(symbol)}?range=10y&interval=1d"
-    d = fetch(url, cache_name=f"yahoo/{symbol}_10y.json", ttl_h=12)
+    # Yahoo 對完整的瀏覽器 User-Agent 回 429（要 cookie），簡短的反而可以
+    d = fetch(url, ua="Mozilla/5.0", cache_name=f"yahoo/{symbol}_10y.json", ttl_h=12)
     res = d["chart"]["result"][0]
     ts, closes = res.get("timestamp") or [], res["indicators"]["quote"][0].get("close") or []
     out_d, out_c = [], []
@@ -363,8 +364,14 @@ def tw_prices(code):
     return {"d": [x["date"] for x in rows], "c": [x["close"] for x in rows]}
 
 
+PREV_US = {}  # 備援模式：上次輸出的美股資料，新的抓不到時沿用
+NASDAQ_DOWN = False  # Nasdaq API 擋連線時設 True，其餘 Nasdaq 端點直接跳過（每個逾時 40 秒，100 檔會拖很久）
+
+
 def nasdaq_prices(sym):
     """Nasdaq 的歷史股價已經依股票分割調整"""
+    if NASDAQ_DOWN:
+        return yahoo_prices(sym)
     start = long_start()
     for s in (sym, sym.replace("-", "."), sym.replace("-", "/")):
         url = (f"https://api.nasdaq.com/api/quote/{urllib.parse.quote(s, safe='')}/historical"
@@ -410,27 +417,40 @@ def tw_stock_divs(code):
 
 
 def us_dividends(sym):
+    if NASDAQ_DOWN:
+        # 連不上時沿用上次抓到的 Nasdaq 配息（比 SEC 用季底代替除息日準），沒有就回空讓 SEC 補
+        cp = os.path.join(CACHE, f"nasdaq/div_{sym}.json")
+        if not os.path.exists(cp):
+            return []
+        with open(cp, "rb") as f:
+            d = json.loads(f.read())
+        return parse_us_divs(d)
     for s_ in (sym, sym.replace("-", "."), sym.replace("-", "/")):
         url = f"https://api.nasdaq.com/api/quote/{urllib.parse.quote(s_, safe='')}/dividends?assetclass=stocks"
         try:
             d = fetch(url, cache_name=f"nasdaq/div_{sym}.json", ttl_h=72, retries=2)
         except Exception:
             continue
-        rows = (((d.get("data") or {}).get("dividends") or {}).get("rows")) or []
-        ev = []
-        for x in rows:
-            if (x.get("type") or "").lower() != "cash":
-                continue
-            try:
-                amt = float(x["amount"].replace("$", "").replace(",", ""))
-            except Exception:
-                continue
-            f = lambda t: f"{t[6:10]}-{t[0:2]}-{t[3:5]}" if t and t.count("/") == 2 else ""
-            if amt > 0 and f(x.get("exOrEffDate")):
-                ev.append({"ex": f(x["exOrEffDate"]), "pay": f(x.get("paymentDate")), "amt": amt})
+        ev = parse_us_divs(d)
         if ev or d.get("data"):
-            return sorted(ev, key=lambda e: e["ex"])
+            return ev
     return []
+
+
+def parse_us_divs(d):
+    rows = (((d.get("data") or {}).get("dividends") or {}).get("rows")) or []
+    ev = []
+    for x in rows:
+        if (x.get("type") or "").lower() != "cash":
+            continue
+        try:
+            amt = float(x["amount"].replace("$", "").replace(",", ""))
+        except Exception:
+            continue
+        f = lambda t: f"{t[6:10]}-{t[0:2]}-{t[3:5]}" if t and t.count("/") == 2 else ""
+        if amt > 0 and f(x.get("exOrEffDate")):
+            ev.append({"ex": f(x["exOrEffDate"]), "pay": f(x.get("paymentDate")), "amt": amt})
+    return sorted(ev, key=lambda e: e["ex"])
 
 
 def sec_dividends(cik):
@@ -692,13 +712,36 @@ def us_financials(cik, shares):
 US_STATE_FALLBACK = (39.5, -98.35)
 
 
+def previous_us_top(cikmap):
+    """Nasdaq 擋連線時的備援：沿用上次輸出的 web/data/us.js 名單與市值（市值之後依最新收盤等比例調整）"""
+    path = os.path.join(OUT, "us.js")
+    with open(path, encoding="utf-8") as f:
+        s = f.read()
+    old = json.loads(s[s.index("=", s.index("]")) + 1:].rstrip().rstrip(";"))
+    top = []
+    for c in old["companies"]:
+        PREV_US[c["code"]] = c
+        cik = cikmap.get(c["code"])
+        if cik and c.get("price"):
+            top.append(dict(sym=c["code"], cik=cik, name=c["full"], cap=c["cap"], price=c["price"],
+                            change=c.get("change") or 0, pct=c.get("changePct") or 0))
+    print(f"  ↻ 改用上次的美股名單（{old.get('asof')}，{len(top)} 家），股價改抓 Yahoo")
+    return top
+
+
 def build_us():
+    global NASDAQ_DOWN
     print("▶ 美股：抓 Nasdaq 市值與 SEC 代碼表")
-    nq = fetch("https://api.nasdaq.com/api/screener/stocks?tableonly=true&download=true", cache_name="nasdaq/screener.json", ttl_h=2)
     tick = fetch("https://www.sec.gov/files/company_tickers.json", ua=UA_SEC, cache_name="sec/tickers.json", ttl_h=24 * 7)
     cikmap = {v["ticker"].upper(): v["cik_str"] for v in tick.values()}
+    try:
+        nq = fetch("https://api.nasdaq.com/api/screener/stocks?tableonly=true&download=true",
+                   cache_name="nasdaq/screener.json", ttl_h=2, retries=2)
+    except Exception as e:
+        print("  ! Nasdaq 連不上，改用備援：", e)
+        NASDAQ_DOWN = True
     best = {}
-    for x in nq["data"]["rows"]:
+    for x in ([] if NASDAQ_DOWN else nq["data"]["rows"]):
         if x.get("country") != "United States":
             continue
         nm = x["name"]
@@ -716,7 +759,7 @@ def build_us():
         if cik not in best or mc > best[cik]["cap"]:
             best[cik] = dict(sym=sym, cik=cik, name=nm, cap=mc, price=price,
                              change=float(x["netchange"] or 0), pct=float((x["pctchange"] or "0").replace("%", "") or 0))
-    top = sorted(best.values(), key=lambda x: -x["cap"])[:100]
+    top = previous_us_top(cikmap) if NASDAQ_DOWN else sorted(best.values(), key=lambda x: -x["cap"])[:100]
 
     def one(i_row):
         i, row = i_row
@@ -737,6 +780,11 @@ def build_us():
             px, pxm = split_long(nasdaq_prices(sym))
         except Exception as e:
             print("  ! 股價失敗", sym, e)
+        prev = PREV_US.get(sym) or {}
+        if fin is None and prev.get("fin"):
+            fin = prev["fin"]
+        if px is None and prev.get("px"):
+            px, pxm = prev["px"], prev.get("pxm")
         row = dict(row)
         if catch_up(row, px, "pct", force=bool(stale and px and px["d"][-1] >= latest)):
             print("  ↻ 快照較舊，改用最新收盤：", sym, row["date"], row["price"])
@@ -745,7 +793,7 @@ def build_us():
             ev = us_dividends(sym) or sec_dividends(row["cik"])
             div = div_summary(ev, row["price"], fin["epsTTM"] if fin else None)
         except Exception as e:
-            print("  ! 配息失敗", sym, e); div = None
+            print("  ! 配息失敗", sym, e); div = prev.get("div")
         return {
             "id": "us:" + sym, "code": sym, "name": mt["name"], "full": row["name"].replace(" Common Stock", ""), "rank": i + 1,
             "sector": mt["sector"], "sub": SUB_US.get(sym), **chain_info(mt.get("chain"), mt.get("stage")),
@@ -765,13 +813,17 @@ def build_us():
             latest = max(latest, hp["d"][-1])
         except Exception:
             pass
-    stale = votes >= 3
+    stale = votes >= 3 or NASDAQ_DOWN  # 備援名單的價格一定是舊的，一律改用最新收盤
     if stale:
         print("  ↻ Nasdaq 快照停在前一個交易日，全部改用歷史股價的最新收盤")
 
     print("▶ 美股：抓 100 家 SEC 季報與股價")
     with ThreadPoolExecutor(6) as ex:
         cos = list(ex.map(one, enumerate(top)))
+    if NASDAQ_DOWN:  # 市值依最新收盤調整過，重新排名
+        cos.sort(key=lambda c: -(c["cap"] or 0))
+        for i, c in enumerate(cos):
+            c["rank"] = i + 1
     asof = max((c["px"]["d"][-1] for c in cos if c["px"] and c["px"]["d"]), default=str(datetime.date.today()))
     return {"market": "us", "title": "美股市值前 100 大", "asof": asof, "currency": "USD", "companies": cos}
 
